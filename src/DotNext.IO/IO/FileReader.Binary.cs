@@ -409,11 +409,15 @@ public partial class FileReader : IAsyncBinaryReader
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     async ValueTask IAsyncBinaryReader.ReadAsync(Memory<byte> output, CancellationToken token)
     {
-        var count = await ReadAsync(TrimLength(output, length), token).ConfigureAwait(false);
-        if (count < output.Length)
-            throw new EndOfStreamException();
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
+        token.ThrowIfCancellationRequested();
 
-        length -= count;
+        for (int count; !output.IsEmpty; length -= count, output = output.Slice(count))
+        {
+            count = await ReadAsync(TrimLength(output, length), token).ConfigureAwait(false);
+            if (count is 0)
+                throw new EndOfStreamException();
+        }
     }
 
     /// <inheritdoc />

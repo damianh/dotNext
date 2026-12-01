@@ -91,8 +91,15 @@ public sealed class LockTests : Test
         @lock.Enter();
         try
         {
-            False(Task.Factory.StartNew(() => @lock.TryEnter(InfiniteTimeSpan, token), TaskCreationOptions.LongRunning).Result);
-            Throws<OperationCanceledException>(() => Task.Factory.StartNew(() => @lock.TryEnter(InfiniteTimeSpan, token, throwOnCancellation: true), TaskCreationOptions.LongRunning).GetAwaiter().GetResult());
+            False(Task.Factory.StartNew(() => @lock.TryEnter(InfiniteTimeSpan, token), TaskCreationOptions.LongRunning)
+                .WaitAsync(DefaultTimeout, TestToken)
+                .GetAwaiter()
+                .GetResult());
+            Throws<OperationCanceledException>(() => Task.Factory
+                .StartNew(() => @lock.TryEnter(InfiniteTimeSpan, token, throwOnCancellation: true), TaskCreationOptions.LongRunning)
+                .WaitAsync(DefaultTimeout, TestToken)
+                .GetAwaiter()
+                .GetResult());
         }
         finally
         {

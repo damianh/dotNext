@@ -4,9 +4,11 @@ public sealed class TaskExtensionsTests : Test
 {
     private static void SpinWait(Task task, CancellationToken token)
     {
-        for (var spin = new System.Threading.SpinWait(); !task.IsCompleted; token.ThrowIfCancellationRequested())
+        var timeout = new Timeout(DefaultTimeout);
+        for (var spin = new System.Threading.SpinWait(); !task.IsCompleted; spin.SpinOnce())
         {
-            spin.SpinOnce();
+            timeout.ThrowIfExpired();
+            token.ThrowIfCancellationRequested();
         }
     }
 

@@ -24,7 +24,7 @@ partial struct Atomic<T>
         internal WriteLockScope(ref Atomic<T> atomic)
         {
             this.atomic = ref atomic;
-            stamp = atomic.EnterWriteLock();
+            stamp = atomic.seqLock.EnterWriteLock();
         }
 
         /// <summary>
@@ -35,6 +35,6 @@ partial struct Atomic<T>
         /// <summary>
         /// Releases write lock.
         /// </summary>
-        public void Dispose() => atomic.ExitWriteLock(stamp);
+        public void Dispose() => atomic.seqLock.ExitWriteLock(stamp);
     }
 }

@@ -71,9 +71,7 @@ internal partial class Server
             Debug.Assert(!consumed);
 
             consumed = true;
-            return metadata.Length is { } length and <= int.MaxValue && stream.TryReadFrameData((int)length, out var payload)
-                ? writer.Invoke(payload, token)
-                : CopyFromAsync(writer, token);
+            return CopyFromAsync(writer, token);
         }
 
         private async ValueTask CopyFromAsync<TWriter>(TWriter writer, CancellationToken token)

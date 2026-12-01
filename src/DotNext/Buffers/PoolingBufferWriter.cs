@@ -97,6 +97,7 @@ public sealed class PoolingBufferWriter<T>(MemoryAllocator<T>? allocator = null)
         }
         else
         {
+            buffer.Dispose();
             result = default;
         }
 

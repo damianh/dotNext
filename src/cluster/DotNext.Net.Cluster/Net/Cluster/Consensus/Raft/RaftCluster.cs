@@ -181,12 +181,12 @@ public abstract partial class RaftCluster<TMember> : Disposable, IUnresponsiveCl
     internal Task LeaseActivation => Volatile.Read(in state) is LeaderState<TMember> leader ? leader.LeaseActivation : Task.CompletedTask;
 
     /// <inheritdoc cref="IRaftCluster.LeadershipToken"/>
-    public CancellationToken LeadershipToken => Volatile.Read(in state) switch
-    {
-        LeaderState<TMember> leaderState when AuditTrail.LastCommittedEntryIndex >= leaderState.WriteBarrier => leaderState.Token,
-        ZombieState zombieState => throw zombieState.CreateException(),
-        _ => new(canceled: true),
-    };
+    public CancellationToken LeadershipToken
+        => ConfirmedLeaderState?.Token ?? new(canceled: true);
+
+    /// <inheritdoc cref="IRaftCluster.LeadershipTicket"/>
+    public LeadershipTicket? LeadershipTicket
+        => ConfirmedLeaderState is { } leaderState ? new(leaderState.Term, leaderState.Stamp) : null;
 
     /// <inheritdoc cref="IRaftCluster.ConsensusToken"/>
     public CancellationToken ConsensusToken => Volatile.Read(in state) switch
@@ -194,6 +194,14 @@ public abstract partial class RaftCluster<TMember> : Disposable, IUnresponsiveCl
         ConsensusState<TMember> consensusState => consensusState.Token,
         ZombieState zombieState => throw zombieState.CreateException(),
         _ => new(canceled: true),
+    };
+
+    [DebuggerBrowsable(DebuggerBrowsableState.Never)]
+    private LeaderState<TMember>? ConfirmedLeaderState => Volatile.Read(in state) switch
+    {
+        LeaderState<TMember> leaderState when AuditTrail.LastCommittedEntryIndex >= leaderState.WriteBarrier => leaderState,
+        ZombieState zombieState => throw zombieState.CreateException(),
+        _ => null,
     };
 
     [DebuggerBrowsable(DebuggerBrowsableState.Never)]
@@ -321,6 +329,12 @@ public abstract partial class RaftCluster<TMember> : Disposable, IUnresponsiveCl
         await AuditTrail.WaitForApplyAsync(leaderState.WriteBarrier, token).ConfigureAwait(false);
         return leaderState.Token;
     }
+
+    /// <inheritdoc cref="IRaftCluster.ConfirmLeadershipAsync"/>
+    public ValueTask ConfirmLeadershipAsync(LeadershipTicket ticket, CancellationToken token = default)
+        => Volatile.Read(in state) is LeaderState<TMember> leaderState && leaderState.Term == ticket.Term
+            ? leaderState.WaitForRoundAsync(ticket.Stamp, token) // the leader is elected once per term, so it's the same state
+            : ValueTask.FromException(new NotLeaderException());
 
     private ValueTask FreezeAsync()
     {
@@ -569,24 +583,6 @@ public abstract partial class RaftCluster<TMember> : Disposable, IUnresponsiveCl
     /// <inheritdoc cref="IStandbyModeSupport.Standby"/>
     public bool Standby => Volatile.Read(in state) is StandbyState<TMember>;
 
-    private async Task CancelPendingRequestsAsync()
-    {
-        var tasks = members.Values.Select(static m => m.CancelPendingRequestsAsync().AsTask()).ToArray();
-
-        try
-        {
-            await Task.WhenAll(tasks).ConfigureAwait(false);
-        }
-        catch (Exception e)
-        {
-            Logger.FailedToCancelPendingRequests(e);
-        }
-        finally
-        {
-            Array.Clear(tasks); // help GC
-        }
-    }
-
     private ValueTask UpdateStateAsync(RaftState<TMember> newState)
     {
         Debug.Assert(transitionLock.IsLockHeld);
@@ -615,7 +611,6 @@ public abstract partial class RaftCluster<TMember> : Disposable, IUnresponsiveCl
             try
             {
                 transitionCancellation.Cancel(false);
-                await CancelPendingRequestsAsync().ConfigureAwait(false);
 
                 await transitionLock.AcquireAsync(token).ConfigureAwait(false);
                 lockTaken = true;
@@ -895,7 +890,7 @@ public abstract partial class RaftCluster<TMember> : Disposable, IUnresponsiveCl
                     var lastIndex = prevLogIndex + entries.RemainingCount;
                     commitIndex = long.Min(commitIndex, lastIndex);
 
-                    var notEmpty = UseTermDetector(ref entries, senderTerm);
+                    var isEmpty = !UseTermDetector(ref entries, senderTerm);
                     bool configurationDetected;
 
                     // prevent Follower state transition during processing of received log entries
@@ -923,7 +918,10 @@ public abstract partial class RaftCluster<TMember> : Disposable, IUnresponsiveCl
                         {
                             Value = result.Value with
                             {
-                                Result = IsReplicatedWithExpectedTerm(entries, out configurationDetected) ? HeartbeatResult.ReplicatedWithLeaderTerm : HeartbeatResult.Replicated,
+                                // an empty request whose preceding entry is of the sender's term proves the log holds the leader's entries of its term too
+                                Result = IsReplicatedWithExpectedTerm(entries, out configurationDetected) || (isEmpty && prevLogTerm == senderTerm)
+                                    ? HeartbeatResult.ReplicatedWithLeaderTerm
+                                    : HeartbeatResult.Replicated,
                                 LastIndex = lastIndex,
                             }
                         };
@@ -940,7 +938,7 @@ public abstract partial class RaftCluster<TMember> : Disposable, IUnresponsiveCl
                     }
 
                     // This node is in sync with the leader and no entries arrived
-                    if (!notEmpty && senderMember is not null)
+                    if (isEmpty && senderMember is not null)
                         replicationHandlers.Invoke(this, senderMember);
                 }
             }

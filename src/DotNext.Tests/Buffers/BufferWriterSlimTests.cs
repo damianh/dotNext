@@ -560,4 +560,33 @@ public sealed class BufferWriterSlimTests : Test
         
         True(exceptionThrown);
     }
+
+    [Fact]
+    public static void DetachOrCopyEmptyBuffer()
+    {
+        var rented = 0;
+        var returned = 0;
+        MemoryAllocator<byte> allocator = length =>
+        {
+            rented++;
+            return new(len => new TrackingOwner(len, () => returned++), length);
+        };
+
+        var writer = new BufferWriterSlim<byte>(initialCapacity: 64, allocator);
+        Equal(1, rented);
+        Equal(0, returned);
+        False(writer.Capacity is 0);
+
+        using var owner = writer.DetachOrCopyBuffer();
+        True(writer.Capacity is 0);
+        True(owner.IsEmpty);
+        Equal(1, returned);
+    }
+
+    private sealed class TrackingOwner(int length, Action onDispose) : System.Buffers.IMemoryOwner<byte>
+    {
+        public Memory<byte> Memory { get; } = new byte[length];
+
+        public void Dispose() => onDispose();
+    }
 }

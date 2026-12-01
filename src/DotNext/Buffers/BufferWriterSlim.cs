@@ -404,6 +404,13 @@ public ref partial struct BufferWriterSlim<T> : IGrowableBuffer<T>
             return false;
         }
 
+        if (position is 0)
+        {
+            extraBuffer.Dispose();
+            owner = default;
+            return false;
+        }
+
         owner = extraBuffer;
         owner.Truncate(position);
         position = 0;
@@ -422,6 +429,9 @@ public ref partial struct BufferWriterSlim<T> : IGrowableBuffer<T>
         if (position is 0)
         {
             result = default;
+
+            // release the rented memory anyway, even if the writer is empty
+            extraBuffer.Dispose();
         }
         else
         {

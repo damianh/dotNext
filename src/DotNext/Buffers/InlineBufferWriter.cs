@@ -73,6 +73,7 @@ internal struct InlineBufferWriter<T>(MemoryAllocator<T>? allocator) : IGrowable
 
         if (position is 0)
         {
+            buffer.Dispose();
             result = default;
         }
         else

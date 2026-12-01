@@ -419,7 +419,8 @@ public sealed class FaultCampaignHarnessTests : Test
         Equal(SocketError.ConnectionReset, IsType<SocketException>(reset).SocketErrorCode);
         var statistics = network.Statistics;
         Equal(1L, statistics.Connections);
-        Equal(0L, statistics.UnattributedConnections);
+        // SocketOwner reads /proc/net/tcp on Linux; on other OSes connections remain unattributed and are cut conservatively.
+        Equal(OperatingSystem.IsLinux() ? 0L : 1L, statistics.UnattributedConnections);
         Equal(1L, statistics.DroppedBytes);
         Equal(1L, statistics.ResetAtHeal);
         while (network.Statistics.ActiveConnections is not 0)

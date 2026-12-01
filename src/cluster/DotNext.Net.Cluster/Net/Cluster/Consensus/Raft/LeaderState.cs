@@ -70,7 +70,9 @@ internal sealed partial class LeaderState<TMember> : ConsensusState<TMember>
                 // populates running replications on first iteration
                 membersCopy = await HandleMembershipChangesAsync(membersCopy, Members).ConfigureAwait(false);
 
-                // do not resume suspended callers that came after the barrier, resume them in the next iteration
+                // do not resume suspended callers that came after the barrier, resume them in the next iteration.
+                // Must be called before the requests are sent to the followers, so the ticket captured before this point
+                // is confirmed by the responses to the requests sent after it
                 replicationQueue.SwitchValve();
                 var startTime = new Timestamp(TimeProvider);
 
@@ -102,7 +104,8 @@ internal sealed partial class LeaderState<TMember> : ConsensusState<TMember>
                     barrier.Reuse();
                 }
 
-                // resume all suspended callers added to the queue concurrently before SwitchValve()
+                // resume all suspended callers added to the queue concurrently before SwitchValve().
+                // If the round has no consensus, the loop is interrupted above and the round is never completed
                 replicationQueue.Drain();
                 forced = await WaitForReplicationAsync(startTime, period, loop, Token).ConfigureAwait(false);
             }
@@ -305,12 +308,33 @@ internal sealed partial class LeaderState<TMember> : ConsensusState<TMember>
         }
     }
 
+    private async Task CancelPendingRequestsAsync()
+    {
+        var tasks = Members.Select(static m => m.CancelPendingRequestsAsync().AsTask()).ToArray();
+
+        try
+        {
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            Logger.FailedToCancelPendingRequests(e);
+        }
+        finally
+        {
+            Array.Clear(tasks); // help GC
+        }
+    }
+
     protected override async ValueTask DisposeAsyncCore()
     {
         try
         {
             Cancel();
             replicationEvent.CancelSuspendedCallers(Token);
+
+            // the token is canceled first, so in-flight replications are reported as canceled rather than unavailable
+            await CancelPendingRequestsAsync().ConfigureAwait(false);
             await (heartbeatTask ?? Task.CompletedTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             await (writeBarrierTask ?? Task.CompletedTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             

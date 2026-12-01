@@ -26,7 +26,6 @@ namespace DotNext.Net.Cluster.Consensus.Raft.Http;
 [Collection(TestCollections.Raft)]
 public sealed class ConsensusHandlerHostSecurityTests : RaftTest
 {
-    private const int Port = 3262;
     private const string ProtocolPath = "/cluster-consensus/raft";
     private const string SchemeName = "TestPeer";
     private const string CredentialHeader = "X-Test-Peer-Credential";
@@ -37,10 +36,11 @@ public sealed class ConsensusHandlerHostSecurityTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task UnauthenticatedConsensusRequestIsRejectedByHostProtection()
     {
-        using var host = CreateHost<CorrectedOrderingStartup>();
+        var port = AllocatePort();
+        using var host = CreateHost<CorrectedOrderingStartup>(port);
         await host.StartAsync(TestToken);
 
-        using var response = await SendMetadataRequestAsync(credential: null);
+        using var response = await SendMetadataRequestAsync(port, credential: null);
         Equal(HttpStatusCode.Unauthorized, response.StatusCode);
 
         await host.StopAsync(TestToken);
@@ -49,10 +49,11 @@ public sealed class ConsensusHandlerHostSecurityTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task InvalidPeerCredentialIsRejectedByHostProtection()
     {
-        using var host = CreateHost<CorrectedOrderingStartup>();
+        var port = AllocatePort();
+        using var host = CreateHost<CorrectedOrderingStartup>(port);
         await host.StartAsync(TestToken);
 
-        using var response = await SendMetadataRequestAsync(credential: "forged");
+        using var response = await SendMetadataRequestAsync(port, credential: "forged");
         Equal(HttpStatusCode.Unauthorized, response.StatusCode);
 
         await host.StopAsync(TestToken);
@@ -61,10 +62,11 @@ public sealed class ConsensusHandlerHostSecurityTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task AuthenticatedConsensusRequestReachesHandler()
     {
-        using var host = CreateHost<CorrectedOrderingStartup>();
+        var port = AllocatePort();
+        using var host = CreateHost<CorrectedOrderingStartup>(port);
         await host.StartAsync(TestToken);
 
-        using var response = await SendMetadataRequestAsync(Credential);
+        using var response = await SendMetadataRequestAsync(port, Credential);
         Equal(HttpStatusCode.OK, response.StatusCode);
 
         await host.StopAsync(TestToken);
@@ -75,18 +77,19 @@ public sealed class ConsensusHandlerHostSecurityTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task PublishedOrderingLetsUnauthenticatedRequestReachHandler()
     {
-        using var host = CreateHost<PublishedOrderingStartup>();
+        var port = AllocatePort();
+        using var host = CreateHost<PublishedOrderingStartup>(port);
         await host.StartAsync(TestToken);
 
-        using var response = await SendMetadataRequestAsync(credential: null);
+        using var response = await SendMetadataRequestAsync(port, credential: null);
         Equal(HttpStatusCode.OK, response.StatusCode);
 
         await host.StopAsync(TestToken);
     }
     // The sender claims an arbitrary member ID. The ID is self-asserted and is not a credential.
-    private static async Task<HttpResponseMessage> SendMetadataRequestAsync(string credential)
+    private static async Task<HttpResponseMessage> SendMetadataRequestAsync(int port, string credential)
     {
-        using var client = new HttpClient { BaseAddress = new($"http://localhost:{Port}") };
+        using var client = new HttpClient { BaseAddress = new($"http://localhost:{port}") };
         using var request = new HttpRequestMessage(HttpMethod.Post, ProtocolPath);
         request.Headers.Add("X-Raft-Message-Type", "Metadata");
         request.Headers.Add("X-Raft-Node-ID", new ClusterMemberId(Random.Shared).ToString());
@@ -97,16 +100,16 @@ public sealed class ConsensusHandlerHostSecurityTests : RaftTest
         return await client.SendAsync(request, TestToken);
     }
 
-    private static IHost CreateHost<TStartup>()
+    private static IHost CreateHost<TStartup>(int port)
         where TStartup : class
         => new HostBuilder()
             .ConfigureWebHost(webHost => webHost
-                .UseKestrel(static options => options.ListenLocalhost(Port))
+                .UseKestrel(options => options.ListenLocalhost(port))
                 .UseStartup<TStartup>())
             .ConfigureHostOptions(static options => options.ShutdownTimeout = DefaultTimeout)
-            .ConfigureAppConfiguration(static builder => builder.AddInMemoryCollection(new Dictionary<string, string>
+            .ConfigureAppConfiguration(builder => builder.AddInMemoryCollection(new Dictionary<string, string>
             {
-                ["publicEndPoint"] = $"http://localhost:{Port}",
+                ["publicEndPoint"] = $"http://localhost:{port}",
                 ["coldStart"] = "true",
             }))
             .ConfigureLogging(static builder => builder.SetMinimumLevel(LogLevel.Warning))

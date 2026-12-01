@@ -15,10 +15,6 @@ using StateMachine;
 [Collection(TestCollections.Raft)]
 public sealed partial class TcpTransportTests : TransportTestSuite
 {
-    private const int Host1Port = 3362;
-    private const int Host2Port = 3363;
-    private const int Host3Port = 3364;
-    
     private static X509Certificate2 LoadCertificate()
     {
         using var rawCertificate = typeof(TcpTransportTests).Assembly.GetManifestResourceStream(typeof(Test), "node.pfx");
@@ -69,6 +65,50 @@ public sealed partial class TcpTransportTests : TransportTestSuite
         };
 
         return RequestResponseTest(CreateServer, CreateClient);
+    }
+
+    [Fact(Timeout = TestTimeouts.Default)]
+    public async Task ConnectionClosedAfterTlsHandshake()
+    {
+        // backlog 1: the timeout sources come from a pool that keeps one
+        var serverAddr = new IPEndPoint(IPAddress.Loopback, AllocatePort());
+        await using var server = new TcpServer(serverAddr, 1, CreateLocalMember(), NullLoggerFactory.Instance)
+        {
+            ReceiveTimeout = TimeSpan.FromMilliseconds(300),
+            MemoryAllocator = MemoryAllocator<byte>.Default,
+            TransmissionBlockSize = 65535,
+            GracefulShutdownTimeout = 2000,
+            SslOptions = CreateServerSslOptions()
+        };
+        await server.StartAsync(TestToken);
+
+        // A completes the TLS handshake and sends nothing: the handshake's timeout source goes back to the pool
+        using var a = new System.Net.Sockets.Socket(serverAddr.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+        await a.ConnectAsync(serverAddr, TestToken);
+        await using var tls = new SslStream(new System.Net.Sockets.NetworkStream(a, ownsSocket: false));
+        await tls.AuthenticateAsClientAsync(CreateClientSslOptions(), TestToken);
+
+        // B never starts its handshake: it takes the same source from the pool, times out, and the source is disposed
+        using var b = new System.Net.Sockets.Socket(serverAddr.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+        await b.ConnectAsync(serverAddr, TestToken);
+        Equal(0, await b.ReceiveAsync(new byte[1], TestToken)); // closed by the server after the timeout
+
+        // A leaves before its first message: the connection must not return the handshake's source to the pool again
+        // (it threw ObjectDisposedException from async void HandleConnection, which ended the process)
+        a.Shutdown(System.Net.Sockets.SocketShutdown.Both);
+        a.Close();
+        await Task.Delay(500, TestToken);
+
+        // the server still answers
+        using var client = new TcpClient(CreateLocalMember(), serverAddr)
+        {
+            MemoryAllocator = MemoryAllocator<byte>.Default,
+            RequestTimeout = DefaultTimeout,
+            ConnectTimeout = DefaultTimeout,
+            TransmissionBlockSize = 65535,
+            SslOptions = CreateClientSslOptions(),
+        };
+        True((await client.As<IRaftClusterMember>().VoteAsync(42L, 1L, 56L, TestToken)).Value);
     }
 
     [Fact(Timeout = TestTimeouts.Default)]
@@ -267,6 +307,50 @@ public sealed partial class TcpTransportTests : TransportTestSuite
     }
 
     [Fact(Timeout = TestTimeouts.Default)]
+    public Task SendingLogEntriesAcrossFrames()
+    {
+        static TcpServer CreateServer(ILocalMember member, EndPoint address, TimeSpan timeout) => new(address, 100, member, NullLoggerFactory.Instance)
+        {
+            MemoryAllocator = MemoryAllocator<byte>.Default,
+            TransmissionBlockSize = 400,
+            ReceiveTimeout = timeout,
+            GracefulShutdownTimeout = 2000
+        };
+
+        static TcpClient CreateClient(EndPoint address, ILocalMember member, TimeSpan timeout) => new(member, address)
+        {
+            MemoryAllocator = MemoryAllocator<byte>.Default,
+            TransmissionBlockSize = 400,
+            RequestTimeout = timeout,
+            ConnectTimeout = timeout,
+        };
+
+        return SendingLogEntriesAcrossFramesTest(CreateServer, CreateClient, 1000);
+    }
+
+    [Theory(Timeout = TestTimeouts.Default)]
+    [InlineData(2L, HeartbeatResult.ReplicatedWithLeaderTerm)]
+    [InlineData(3L, HeartbeatResult.Replicated)]
+    public Task EmptyAppendEntriesAfterEntry(long senderTerm, HeartbeatResult expected)
+    {
+        return EmptyAppendEntriesAfterEntryCore(CreateCluster, senderTerm, expected);
+
+        static RaftCluster CreateCluster(int port, bool coldStart, IPersistentState wal)
+        {
+            var config = new RaftCluster.TcpConfiguration(new IPEndPoint(IPAddress.Loopback, port))
+            {
+                ColdStart = coldStart,
+                ConfigurationStorage = null,
+            };
+
+            return new(config)
+            {
+                AuditTrail = wal,
+            };
+        }
+    }
+
+    [Fact(Timeout = TestTimeouts.Default)]
     public Task Leadership()
     {
         return LeadershipCore(CreateCluster);
@@ -331,9 +415,11 @@ public sealed partial class TcpTransportTests : TransportTestSuite
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task ConcurrentElection()   // https://github.com/dotnet/dotNext/issues/168
     {
-        await using var host1 = new RaftCluster(CreateConfiguration(Host1Port)) { AuditTrail = new ConsensusOnlyState() };
-        await using var host2 = new RaftCluster(CreateConfiguration(Host2Port)) { AuditTrail = new ConsensusOnlyState() };
-        await using var host3 = new RaftCluster(CreateConfiguration(Host3Port)) { AuditTrail = new ConsensusOnlyState() };
+        AllocatePorts(out var host1Port, out var host2Port, out var host3Port);
+        int[] clusterPorts = [host1Port, host2Port, host3Port];
+        await using var host1 = new RaftCluster(CreateConfiguration(host1Port, clusterPorts)) { AuditTrail = new ConsensusOnlyState() };
+        await using var host2 = new RaftCluster(CreateConfiguration(host2Port, clusterPorts)) { AuditTrail = new ConsensusOnlyState() };
+        await using var host3 = new RaftCluster(CreateConfiguration(host3Port, clusterPorts)) { AuditTrail = new ConsensusOnlyState() };
 
         // start in parallel
         await Task.WhenAll(
@@ -368,16 +454,18 @@ public sealed partial class TcpTransportTests : TransportTestSuite
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task ReplicateLogEntry()
     {
+        AllocatePorts(out var host1Port, out var host2Port, out var host3Port);
+        int[] clusterPorts = [host1Port, host2Port, host3Port];
         await using var wal1 = CreateWal();
-        await using var host1 = new RaftCluster(CreateConfiguration(Host1Port)) { AuditTrail = wal1 };
+        await using var host1 = new RaftCluster(CreateConfiguration(host1Port, clusterPorts)) { AuditTrail = wal1 };
         await host1.StartAsync(TestToken);
         
         await using var wal2 = CreateWal();
-        await using var host2 = new RaftCluster(CreateConfiguration(Host2Port)) { AuditTrail = wal2 };
+        await using var host2 = new RaftCluster(CreateConfiguration(host2Port, clusterPorts)) { AuditTrail = wal2 };
         await host2.StartAsync(TestToken);
         
         await using var wal3 = CreateWal();
-        await using var host3 = new RaftCluster(CreateConfiguration(Host3Port)) { AuditTrail = wal3 };
+        await using var host3 = new RaftCluster(CreateConfiguration(host3Port, clusterPorts)) { AuditTrail = wal3 };
         await host3.StartAsync(TestToken);
 
         await AssertLeadershipAsync(EqualityComparer<EndPoint>.Default, host1, host2, host3);
@@ -397,15 +485,16 @@ public sealed partial class TcpTransportTests : TransportTestSuite
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task SingleNodeDeployment()
     {
+        var host1Port = AllocatePort();
         await using var wal1 = CreateWal();
-        await using var host1 = new RaftCluster(CreateConfiguration(Host1Port, coldStart: true)) { AuditTrail = wal1 };
+        await using var host1 = new RaftCluster(CreateConfiguration(host1Port, [], coldStart: true)) { AuditTrail = wal1 };
         await host1.StartAsync(TestToken);
 
         var leadershipToken = await host1.WaitForLeadershipAsync(TestToken);
         False(leadershipToken.IsCancellationRequested);
         
         var leader = await host1.WaitForLeaderAsync(InfiniteTimeSpan, TestToken);
-        Equal(Host1Port, IsType<IPEndPoint>(leader.EndPoint).Port);
+        Equal(host1Port, IsType<IPEndPoint>(leader.EndPoint).Port);
         
         await host1.StopAsync(TestToken);
     }
@@ -413,19 +502,21 @@ public sealed partial class TcpTransportTests : TransportTestSuite
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task WalVersioning()
     {
+        AllocatePorts(out var host1Port, out var host2Port, out var host3Port);
+        int[] clusterPorts = [host1Port, host2Port, host3Port];
         await using var wal1 = CreateWal(version: 1);
-        await using var host1 = new RaftCluster(CreateConfiguration(Host1Port)) { AuditTrail = wal1 };
+        await using var host1 = new RaftCluster(CreateConfiguration(host1Port, clusterPorts)) { AuditTrail = wal1 };
         await host1.StartAsync(TestToken);
 
         await using var wal2 = CreateWal();
-        await using var host2 = new RaftCluster(CreateConfiguration(Host2Port)) { AuditTrail = wal2 };
+        await using var host2 = new RaftCluster(CreateConfiguration(host2Port, clusterPorts)) { AuditTrail = wal2 };
         await host2.StartAsync(TestToken);
 
         // host1 has higher version, so it cannot be a leader
         await host2.WaitForLeadershipAsync(TestToken);
     }
     
-    private static RaftCluster.TcpConfiguration CreateConfiguration(int port, bool coldStart = false)
+    private static RaftCluster.TcpConfiguration CreateConfiguration(int port, ReadOnlySpan<int> clusterPorts, bool coldStart = false)
     {
         var result = new RaftCluster.TcpConfiguration(new IPEndPoint(IPAddress.Loopback, port))
         {
@@ -442,9 +533,8 @@ public sealed partial class TcpTransportTests : TransportTestSuite
             NotNull(configuration);
             var builder = configuration.CreateInitialConfigurationBuilder();
 
-            builder.Add(new IPEndPoint(IPAddress.Loopback, Host1Port));
-            builder.Add(new IPEndPoint(IPAddress.Loopback, Host2Port));
-            builder.Add(new IPEndPoint(IPAddress.Loopback, Host3Port));
+            foreach (var memberPort in clusterPorts)
+                builder.Add(new IPEndPoint(IPAddress.Loopback, memberPort));
 
             builder.Build();
         }

@@ -220,4 +220,114 @@ public sealed class SynchronizationTests : Test
         cts.TrySetResult(42);
         thread.Join();
     }
+
+    [Fact(Timeout = TestTimeouts.Default)]
+    public static async Task InterruptedSynchronousWait()
+    {
+        var task = Task.Factory.StartNew(static () =>
+        {
+            var source = new TaskCompletionSource();
+            var task = new ValueTask(source.Task);
+
+            Thread.CurrentThread.Interrupt();
+            Throws<ThreadInterruptedException>(() => task.Wait());
+
+            // the continuation is called synchronously on the current thread, and must not interrupt it
+            source.SetResult();
+            Thread.Sleep(0);
+
+            // the parker is reused by the next wait on the same thread
+            source = new();
+            task = new(source.Task);
+            ThreadPool.UnsafeQueueUserWorkItem(static source =>
+            {
+                Thread.Sleep(100);
+                source.SetResult();
+            }, source, preferLocal: false);
+            task.Wait();
+        }, TaskCreationOptions.LongRunning);
+
+        await task.WaitAsync(DefaultTimeout, TestContext.Current.CancellationToken);
+    }
+
+    [Fact(Timeout = TestTimeouts.Default)]
+    public static async Task SynchronousWaitWithLockedValueTaskSource()
+    {
+        using var source = new LockedValueTaskSource(DefaultTimeout, TestToken);
+        var waiterTask = Task.Factory.StartNew(() =>
+        {
+            var task = new ValueTask(source, token: 0);
+            task.Wait();
+        }, TaskCreationOptions.LongRunning);
+
+        var completerTask = Task.Factory.StartNew(source.Complete, TaskCreationOptions.LongRunning);
+        await Task.WhenAll(waiterTask, completerTask).WaitAsync(DefaultTimeout, TestToken);
+    }
+
+    private sealed class LockedValueTaskSource(TimeSpan timeout, CancellationToken cancellationToken) : System.Threading.Tasks.Sources.IValueTaskSource, IDisposable
+    {
+        private readonly System.Threading.Lock syncRoot = new();
+        private readonly ManualResetEventSlim registered = new(initialState: false);
+        private readonly ManualResetEventSlim completerHoldingLock = new(initialState: false);
+        private readonly ManualResetEventSlim waiterCheckingStatus = new(initialState: false);
+        private Action<object?>? continuation;
+        private object? state;
+        private int checkAfterRegistration;
+        private bool completed;
+
+        public void Complete()
+        {
+            True(registered.Wait(timeout, cancellationToken));
+            lock (syncRoot)
+            {
+                completerHoldingLock.Set();
+                True(waiterCheckingStatus.Wait(timeout, cancellationToken));
+                completed = true;
+                continuation?.Invoke(state);
+            }
+        }
+
+        public void GetResult(short token)
+        {
+            lock (syncRoot)
+            {
+                True(completed);
+            }
+        }
+
+        public System.Threading.Tasks.Sources.ValueTaskSourceStatus GetStatus(short token)
+        {
+            if (Interlocked.CompareExchange(ref checkAfterRegistration, 2, 1) is 1)
+            {
+                True(completerHoldingLock.Wait(timeout, cancellationToken));
+                waiterCheckingStatus.Set();
+            }
+
+            lock (syncRoot)
+            {
+                return completed
+                    ? System.Threading.Tasks.Sources.ValueTaskSourceStatus.Succeeded
+                    : System.Threading.Tasks.Sources.ValueTaskSourceStatus.Pending;
+            }
+        }
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token, System.Threading.Tasks.Sources.ValueTaskSourceOnCompletedFlags flags)
+        {
+            lock (syncRoot)
+            {
+                this.continuation = continuation;
+                this.state = state;
+                Volatile.Write(ref checkAfterRegistration, 1);
+            }
+
+            registered.Set();
+        }
+
+        public void Dispose()
+        {
+            registered.Dispose();
+            completerHoldingLock.Dispose();
+            waiterCheckingStatus.Dispose();
+        }
+    }
 }

@@ -345,4 +345,41 @@ public sealed class BufferWriterTests : Test
         Throws<BufferSizeLimitExceededException>(() => limited.GetSpan(sizeHint: 0));
         Throws<BufferSizeLimitExceededException>(() => limited.GetSpan(sizeHint: 1));
     }
+
+    [Fact]
+    public static void DetachEmptyAllocatedBuffer()
+    {
+        var rented = 0;
+        var returned = 0;
+        MemoryAllocator<byte> allocator = length =>
+        {
+            rented++;
+            return new(len => new TrackingMemoryOwner(len, () => returned++), length);
+        };
+
+        using (var writer = new PoolingBufferWriter<byte>(allocator) { Capacity = 64 })
+        {
+            Equal(1, rented);
+            Equal(0, returned);
+            using var detached = writer.DetachBuffer();
+            True(detached.IsEmpty);
+            Equal(0, writer.Capacity);
+            Equal(1, returned);
+        }
+
+        using (var arrayWriter = new PoolingArrayBufferWriter<byte> { Capacity = 64 })
+        {
+            True(arrayWriter.Capacity >= 64);
+            using var detached = arrayWriter.DetachBuffer();
+            True(detached.IsEmpty);
+            Equal(0, arrayWriter.Capacity);
+        }
+    }
+
+    private sealed class TrackingMemoryOwner(int length, Action onDispose) : IMemoryOwner<byte>
+    {
+        public Memory<byte> Memory { get; } = new byte[length];
+
+        public void Dispose() => onDispose();
+    }
 }

@@ -23,7 +23,7 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
     /// <summary>
     /// Gets a value indicating that the value of the container is writing.
     /// </summary>
-    public readonly bool IsWriteLockHeld => (Volatile.Read(in version) & 1U) is 1U;
+    public readonly bool IsWriteLockHeld => seqLock.IsWriteLockHeld;
     
     /// <summary>
     /// Clones this container atomically.
@@ -70,9 +70,9 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
     /// <param name="other">The container for the value.</param>
     public void Swap(ref Atomic<T> other)
     {
-        var stamp = EnterWriteLock();
+        var stamp = seqLock.EnterWriteLock();
         other.Swap(ref value);
-        ExitWriteLock(stamp);
+        seqLock.ExitWriteLock(stamp);
     }
 
     /// <summary>
@@ -81,9 +81,9 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
     /// <param name="other">The managed pointer to the value to swap.</param>
     public void Swap(ref T other)
     {
-        var stamp = EnterWriteLock();
+        var stamp = seqLock.EnterWriteLock();
         RuntimeHelpers.Swap(ref value, ref other);
-        ExitWriteLock(stamp);
+        seqLock.ExitWriteLock(stamp);
     }
 
     /// <summary>
@@ -92,9 +92,9 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
     /// <param name="newValue">The value to be stored into this container.</param>
     public void Write(in T newValue)
     {
-        var stamp = EnterWriteLock();
+        var stamp = seqLock.EnterWriteLock();
         RuntimeHelpers.Copy(in newValue, out value);
-        ExitWriteLock(stamp);
+        seqLock.ExitWriteLock(stamp);
     }
 
     /// <summary>
@@ -243,10 +243,13 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
     /// <param name="previous">The original stored value before modification.</param>
     public void Exchange(in T update, out T previous)
     {
-        var stamp = EnterWriteLock();
-        RuntimeHelpers.Copy(in value, out previous);
+        var stamp = seqLock.EnterWriteLock();
+        RuntimeHelpers.Copy(in value, out var previousCopy);
         RuntimeHelpers.Copy(in update, out value);
-        ExitWriteLock(stamp);
+        seqLock.ExitWriteLock(stamp);
+
+        // previous can alias update, so it must be written last
+        RuntimeHelpers.Copy(in previousCopy, out previous);
     }
 
     /// <summary>
@@ -259,7 +262,7 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
     {
         ArgumentNullException.ThrowIfNull(updater);
 
-        var stamp = EnterWriteLock();
+        var stamp = seqLock.EnterWriteLock();
         try
         {
             // custom updater may throw exception
@@ -268,7 +271,7 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
         }
         finally
         {
-            ExitWriteLock(stamp);
+            seqLock.ExitWriteLock(stamp);
         }
     }
 
@@ -283,7 +286,7 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
     {
         ArgumentNullException.ThrowIfNull(updater);
 
-        var stamp = EnterWriteLock();
+        var stamp = seqLock.EnterWriteLock();
         RuntimeHelpers.Copy(in value, out result);
         try
         {
@@ -292,7 +295,7 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
         }
         finally
         {
-            ExitWriteLock(stamp);
+            seqLock.ExitWriteLock(stamp);
         }
     }
 
@@ -311,7 +314,7 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
     {
         ArgumentNullException.ThrowIfNull(accumulator);
 
-        var stamp = EnterWriteLock();
+        var stamp = seqLock.EnterWriteLock();
         try
         {
             // custom accumulator may throw exception
@@ -320,7 +323,7 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
         }
         finally
         {
-            ExitWriteLock(stamp);
+            seqLock.ExitWriteLock(stamp);
         }
     }
 
@@ -339,8 +342,8 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
     {
         ArgumentNullException.ThrowIfNull(accumulator);
 
-        var stamp = EnterWriteLock();
-        RuntimeHelpers.Copy(in value, out result);
+        var stamp = seqLock.EnterWriteLock();
+        RuntimeHelpers.Copy(in value, out var previousCopy);
         try
         {
             // custom accumulator may throw exception
@@ -348,8 +351,11 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
         }
         finally
         {
-            ExitWriteLock(stamp);
+            seqLock.ExitWriteLock(stamp);
         }
+
+        // result can alias x, so it must be written last
+        RuntimeHelpers.Copy(in previousCopy, out result);
     }
 
     /// <summary>
@@ -375,10 +381,10 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
     /// <param name="previousValue">The previous value.</param>
     public void Clear(out T previousValue)
     {
-        var stamp = EnterWriteLock();
+        var stamp = seqLock.EnterWriteLock();
         RuntimeHelpers.Copy(in value, out previousValue);
         value = default;
-        ExitWriteLock(stamp);
+        seqLock.ExitWriteLock(stamp);
     }
 
     /// <summary>
@@ -386,9 +392,9 @@ public partial struct Atomic<T> : IAtomic, IStrongBox
     /// </summary>
     public void Clear()
     {
-        var stamp = EnterWriteLock();
+        var stamp = seqLock.EnterWriteLock();
         value = default;
-        ExitWriteLock(stamp);
+        seqLock.ExitWriteLock(stamp);
     }
 
     /// <inheritdoc/>

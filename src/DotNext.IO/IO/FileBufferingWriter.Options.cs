@@ -19,6 +19,8 @@ public partial class FileBufferingWriter
         private readonly FileOptions options;
         internal readonly int BufferSize;
 
+        internal bool IsTemporary => temporary;
+
         private BackingFileProvider(string path, bool temp, int bufferSize, bool asyncIO, bool writeThrough)
         {
             var options = FileOptions.SequentialScan;

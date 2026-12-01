@@ -11,6 +11,7 @@ using static System.Globalization.CultureInfo;
 namespace DotNext.Net.Cluster.Consensus.Raft.StateMachine;
 
 using Buffers;
+using IO;
 using Numerics;
 
 partial class WriteAheadLog
@@ -167,7 +168,7 @@ partial class WriteAheadLog
         public void Populate(DirectoryInfo location, uint pageIndex)
         {
             using var handle = OpenRead(GetPageFileName(location, pageIndex));
-            RandomAccess.Read(handle, GetSpan(), fileOffset: 0L);
+            RandomAccess.ReadExactly(handle, GetSpan(), fileOffset: 0L);
         }
         
         public static void Delete(DirectoryInfo directory, uint pageIndex)

@@ -24,8 +24,7 @@ using StateMachine;
 [Collection(TestCollections.AllocationBudget)]
 public sealed class ProtocolInputBudgetHttpTests : RaftTest
 {
-    private const int Port = 3262;
-    private const int PeerPort = 3263;
+    private static readonly AsyncLocal<(int Port, int PeerPort)> Ports = new();
     private const string ProtocolPath = "/cluster-consensus/raft";
     private const long SenderTerm = 5L;
     private const int MetadataSize = 21; // see NetworkTransport.LogEntryMetadata
@@ -874,33 +873,38 @@ public sealed class ProtocolInputBudgetHttpTests : RaftTest
         socket.Close();
     }
 
-    private static IHost CreateHost(bool useWal = true, bool kestrelMinDataRate = true, TimeSpan? requestTimeout = null) => new HostBuilder()
-        .ConfigureWebHost(webHost =>
-        {
-            webHost.UseKestrel(options =>
+    private static IHost CreateHost(bool useWal = true, bool kestrelMinDataRate = true, TimeSpan? requestTimeout = null)
+    {
+        AllocatePorts(out var port, out var peerPort);
+        Ports.Value = (port, peerPort);
+        return new HostBuilder()
+            .ConfigureWebHost(webHost =>
             {
-                options.ListenLocalhost(Port);
-                if (!kestrelMinDataRate)
-                    options.Limits.MinRequestBodyDataRate = null;
-            });
+                webHost.UseKestrel(options =>
+                {
+                    options.ListenLocalhost(port);
+                    if (!kestrelMinDataRate)
+                        options.Limits.MinRequestBodyDataRate = null;
+                });
 
-            if (useWal)
-                webHost.UseStartup<DrainingStartup>();
-            else
-                webHost.UseStartup<ConsensusOnlyStartup>();
-        })
-        .ConfigureHostOptions(static options => options.ShutdownTimeout = DefaultTimeout)
-        .ConfigureAppConfiguration(builder => builder.AddInMemoryCollection(new Dictionary<string, string>
-        {
-            ["publicEndPoint"] = $"http://localhost:{Port}",
-            ["coldStart"] = "false",
+                if (useWal)
+                    webHost.UseStartup<DrainingStartup>();
+                else
+                    webHost.UseStartup<ConsensusOnlyStartup>();
+            })
+            .ConfigureHostOptions(static options => options.ShutdownTimeout = DefaultTimeout)
+            .ConfigureAppConfiguration(builder => builder.AddInMemoryCollection(new Dictionary<string, string>
+            {
+                ["publicEndPoint"] = $"http://localhost:{port}",
+                ["coldStart"] = "false",
 
-            // a standby node never starts elections, so its term stays below the term of the requests in the tests
-            ["standby"] = "true",
-            ["requestTimeout"] = (requestTimeout ?? RequestTimeout).ToString(),
-        }))
-        .JoinCluster()
-        .Build();
+                // a standby node never starts elections, so its term stays below the term of the requests in the tests
+                ["standby"] = "true",
+                ["requestTimeout"] = (requestTimeout ?? RequestTimeout).ToString(),
+            }))
+            .JoinCluster()
+            .Build();
+    }
 
     private static IEnumerable<(string, string)> CommonHeaders(ClusterMemberId sender, string messageType)
     {
@@ -929,7 +933,7 @@ public sealed class ProtocolInputBudgetHttpTests : RaftTest
     private static byte[] FormatRequest(IEnumerable<(string Name, string Value)> headers, string contentType, long? contentLength, ReadOnlySpan<byte> body)
     {
         var builder = new StringBuilder();
-        builder.Append($"POST {ProtocolPath} HTTP/1.1\r\nHost: localhost:{Port}\r\n");
+        builder.Append($"POST {ProtocolPath} HTTP/1.1\r\nHost: localhost:{Ports.Value.Port}\r\n");
         foreach (var (name, value) in headers)
             builder.Append($"{name}: {value}\r\n");
 
@@ -953,7 +957,7 @@ public sealed class ProtocolInputBudgetHttpTests : RaftTest
     private static async Task<Socket> ConnectAsync()
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        await socket.ConnectAsync(new IPEndPoint(IPAddress.Loopback, Port), TestToken);
+        await socket.ConnectAsync(new IPEndPoint(IPAddress.Loopback, Ports.Value.Port), TestToken);
         return socket;
     }
 
@@ -1007,12 +1011,13 @@ public sealed class ProtocolInputBudgetHttpTests : RaftTest
 
         public void ConfigureServices(IServiceCollection services)
         {
+            var (port, peerPort) = Ports.Value;
             AddState(services);
             services.AddOptions()
-                .UseInMemoryConfigurationStorage(static members =>
+                .UseInMemoryConfigurationStorage(members =>
                 {
-                    members.Add(new UriEndPoint(new Uri($"http://localhost:{Port}", UriKind.Absolute)));
-                    members.Add(new UriEndPoint(new Uri($"http://localhost:{PeerPort}", UriKind.Absolute)));
+                    members.Add(new UriEndPoint(new Uri($"http://localhost:{port}", UriKind.Absolute)));
+                    members.Add(new UriEndPoint(new Uri($"http://localhost:{peerPort}", UriKind.Absolute)));
                 });
         }
     }

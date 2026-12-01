@@ -18,16 +18,14 @@ namespace DotNext.Net.Cluster.Consensus.Raft.Http;
 [Collection(TestCollections.Raft)]
 public sealed class HttpBootstrapRecipeTests : RaftTest
 {
-    private const int Port1 = 3262;
-    private const int Port2 = 3263;
-
     // Characterization of the published configuration: two empty nodes, both with "coldStart" : true.
     // Each node commits a configuration that contains only itself and elects itself. The result is two clusters.
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task EveryNodeColdStartedFormsSeparateClusters()
     {
-        using var host1 = CreateHost(Port1, coldStart: true);
-        using var host2 = CreateHost(Port2, coldStart: true);
+        AllocatePorts(out var port1, out var port2);
+        using var host1 = CreateHost(port1, coldStart: true);
+        using var host2 = CreateHost(port2, coldStart: true);
         await host1.StartAsync(TestToken);
         await host2.StartAsync(TestToken);
 
@@ -46,11 +44,13 @@ public sealed class HttpBootstrapRecipeTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task SingleColdStartOwnerAndJoinerFormOneCluster()
     {
-        using var host1 = CreateHost(Port1, coldStart: true);
-        using var host2 = CreateHost(Port2, coldStart: false);
+        AllocatePorts(out var port1, out var port2);
+        using var host1 = CreateHost(port1, coldStart: true);
+        using var host2 = CreateHost(port2, coldStart: false);
         await host1.StartAsync(TestToken);
         await host2.StartAsync(TestToken);
 
+        await GetLocalClusterView(host1).WaitForLeadershipAsync(TestToken);
         True(await GetLocalClusterView(host1).AddMemberAsync(GetLocalClusterView(host2).LocalMemberAddress, TestToken));
         await GetLocalClusterView(host2).Readiness.WaitAsync(TestToken);
 
@@ -67,17 +67,19 @@ public sealed class HttpBootstrapRecipeTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task PersistedConfigurationPreventsBootstrapOnRestart()
     {
+        AllocatePorts(out var port1, out var port2);
         var node1State = GetTempPath();
         var node2State = GetTempPath();
         Directory.CreateDirectory(node1State);
         Directory.CreateDirectory(node2State);
 
-        using (var host1 = CreateHost(Port1, coldStart: true, node1State))
-        using (var host2 = CreateHost(Port2, coldStart: false, node2State))
+        using (var host1 = CreateHost(port1, coldStart: true, node1State))
+        using (var host2 = CreateHost(port2, coldStart: false, node2State))
         {
             await host1.StartAsync(TestToken);
             await host2.StartAsync(TestToken);
 
+            await GetLocalClusterView(host1).WaitForLeadershipAsync(TestToken);
             True(await GetLocalClusterView(host1).AddMemberAsync(GetLocalClusterView(host2).LocalMemberAddress, TestToken));
             await GetLocalClusterView(host2).Readiness.WaitAsync(TestToken);
             await AssertLeadershipAsync(UriEndPoint.Comparer, GetLocalClusterView(host1), GetLocalClusterView(host2));
@@ -86,8 +88,8 @@ public sealed class HttpBootstrapRecipeTests : RaftTest
             await host1.StopAsync(TestToken);
         }
 
-        using (var host1 = CreateHost(Port1, coldStart: true, node1State))
-        using (var host2 = CreateHost(Port2, coldStart: false, node2State))
+        using (var host1 = CreateHost(port1, coldStart: true, node1State))
+        using (var host2 = CreateHost(port2, coldStart: false, node2State))
         {
             await host1.StartAsync(TestToken);
             Equal(2, GetMemberCount(host1));
@@ -112,6 +114,9 @@ public sealed class HttpBootstrapRecipeTests : RaftTest
         {
             ["publicEndPoint"] = $"http://localhost:{port}",
             ["coldStart"] = coldStart.ToString(),
+            ["lowerElectionTimeout"] = "3000",
+            ["upperElectionTimeout"] = "5000",
+            ["requestTimeout"] = "00:01:00",
         };
 
         // Persistent WAL and configuration storage that survive a restart, as in a real deployment.

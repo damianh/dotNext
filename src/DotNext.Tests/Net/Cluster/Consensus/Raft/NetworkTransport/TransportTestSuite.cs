@@ -181,7 +181,7 @@ public abstract class TransportTestSuite : RaftTest
     {
         var timeout = DefaultTimeout;
         //prepare server
-        var serverAddr = new IPEndPoint(IPAddress.Loopback, 3789);
+        var serverAddr = new IPEndPoint(IPAddress.Loopback, AllocatePort());
         var member = new LocalMember();
         await using var server = serverFactory(member, serverAddr, timeout);
         await server.StartAsync(TestToken);
@@ -212,7 +212,7 @@ public abstract class TransportTestSuite : RaftTest
     {
         var timeout = DefaultTimeout;
         //prepare server
-        var serverAddr = new IPEndPoint(IPAddress.Loopback, 3789);
+        var serverAddr = new IPEndPoint(IPAddress.Loopback, AllocatePort());
         var member = new LocalMember();
         await using var server = serverFactory(member, serverAddr, timeout);
         await server.StartAsync(TestToken);
@@ -236,7 +236,7 @@ public abstract class TransportTestSuite : RaftTest
 
     private protected async Task RequestTimeoutTest(ServerFactory serverFactory, ClientFactory clientFactory)
     {
-        var serverAddr = new IPEndPoint(IPAddress.Loopback, 3789);
+        var serverAddr = new IPEndPoint(IPAddress.Loopback, AllocatePort());
         var serverTimeout = TimeSpan.FromMilliseconds(50D);
         var member = new LocalMember { VoteDelay = DefaultTimeout };
         await using var server = serverFactory(member, serverAddr, serverTimeout);
@@ -260,7 +260,7 @@ public abstract class TransportTestSuite : RaftTest
         var timeout = DefaultTimeout;
         //prepare server
         var member = new LocalMember(smallAmountOfMetadata);
-        var serverAddr = new IPEndPoint(IPAddress.Loopback, 3789);
+        var serverAddr = new IPEndPoint(IPAddress.Loopback, AllocatePort());
         await using var server = serverFactory(member, serverAddr, timeout);
         await server.StartAsync(TestToken);
 
@@ -275,7 +275,7 @@ public abstract class TransportTestSuite : RaftTest
         var timeout = DefaultTimeout;
         var metadata = ImmutableDictionary<string, string>.Empty.Add("k", new('x', valueLength));
         var member = new LocalMember(metadata) { VoteTerm = 1L };
-        var serverAddr = new IPEndPoint(IPAddress.Loopback, 3789);
+        var serverAddr = new IPEndPoint(IPAddress.Loopback, AllocatePort());
         await using var server = serverFactory(member, serverAddr, timeout);
         await server.StartAsync(TestToken);
 
@@ -300,7 +300,7 @@ public abstract class TransportTestSuite : RaftTest
         var member = new LocalMember(false) { Behavior = behavior };
 
         //prepare server
-        var serverAddr = new IPEndPoint(IPAddress.Loopback, 3789);
+        var serverAddr = new IPEndPoint(IPAddress.Loopback, AllocatePort());
         await using var server = serverFactory(member, serverAddr, timeout);
         await server.StartAsync(TestToken);
 
@@ -351,7 +351,7 @@ public abstract class TransportTestSuite : RaftTest
         var member = new LocalMember(false);
 
         //prepare server
-        var serverAddr = new IPEndPoint(IPAddress.Loopback, 3789);
+        var serverAddr = new IPEndPoint(IPAddress.Loopback, AllocatePort());
         await using var server = serverFactory(member, serverAddr, timeout);
         await server.StartAsync(TestToken);
 
@@ -379,7 +379,7 @@ public abstract class TransportTestSuite : RaftTest
         var member = new LocalMember(false);
 
         //prepare server
-        var serverAddr = new IPEndPoint(IPAddress.Loopback, 3789);
+        var serverAddr = new IPEndPoint(IPAddress.Loopback, AllocatePort());
         await using var server = serverFactory(member, serverAddr, timeout);
         await server.StartAsync(TestToken);
 
@@ -408,7 +408,7 @@ public abstract class TransportTestSuite : RaftTest
         var member = new LocalMember(false) { Behavior = behavior };
 
         //prepare server
-        var serverAddr = new IPEndPoint(IPAddress.Loopback, 3789);
+        var serverAddr = new IPEndPoint(IPAddress.Loopback, AllocatePort());
         await using var server = serverFactory(member, serverAddr, timeout);
         await server.StartAsync(TestToken);
 
@@ -475,7 +475,7 @@ public abstract class TransportTestSuite : RaftTest
         var member = new LocalMember(false);
 
         //prepare server
-        var serverAddr = new IPEndPoint(IPAddress.Loopback, 3789);
+        var serverAddr = new IPEndPoint(IPAddress.Loopback, AllocatePort());
         await using var server = serverFactory(member, serverAddr, timeout);
         await server.StartAsync(TestToken);
 
@@ -486,16 +486,17 @@ public abstract class TransportTestSuite : RaftTest
 
     private protected async Task ClusterRecoveryCore(Func<int, bool, IPersistentState, RaftCluster> clusterFactory)
     {
+        AllocatePorts(out var port1, out var port2, out var port3);
         await using var wal2 = CreateWal();
-        await using var host2 = clusterFactory(3271, false, wal2);
+        await using var host2 = clusterFactory(port2, false, wal2);
         
         await using var wal3 = CreateWal();
-        await using var host3 = clusterFactory(3272, false, wal3);
+        await using var host3 = clusterFactory(port3, false, wal3);
 
         IClusterMember leader2, leader3;
         EndPoint oldLeader;
         await using (var wal1 = CreateWal())
-        await using (var host1 = clusterFactory(3270, true, wal1))
+        await using (var host1 = clusterFactory(port1, true, wal1))
         {
             await host1.StartAsync();
             True(host1.Readiness.IsCompletedSuccessfully);
@@ -535,7 +536,7 @@ public abstract class TransportTestSuite : RaftTest
         // the follower's last entry is of term 2
         await using var wal = CreateWal();
         Equal(1L, await wal.AppendAsync(new BufferedEntry(2L, false, RandomBytes(16)), TestToken));
-        await using var follower = clusterFactory(3398, false, wal);
+        await using var follower = clusterFactory(AllocatePort(), false, wal);
         await follower.StartAsync(TestToken);
 
         // a heartbeat with no entries after it: the follower's log holds an entry of the sender's term only if that one is
@@ -549,9 +550,11 @@ public abstract class TransportTestSuite : RaftTest
 
     private protected async Task LeadershipCore(Func<int, bool, IPersistentState, RaftCluster> clusterFactory)
     {
+        AllocatePorts(out var port1, out var port2, out var port3);
+
         // first node - cold start
         await using var wal1 = CreateWal();
-        await using var host1 = clusterFactory(3267, true, wal1);
+        await using var host1 = clusterFactory(port1, true, wal1);
         var listener1 = new LeaderChangedEvent();
         host1.LeaderChanged += listener1.OnLeaderChanged;
         await host1.StartAsync();
@@ -559,11 +562,11 @@ public abstract class TransportTestSuite : RaftTest
 
         // two nodes in frozen state
         await using var wal2 = CreateWal();
-        await using var host2 = clusterFactory(3268, false, wal2);
+        await using var host2 = clusterFactory(port2, false, wal2);
         await host2.StartAsync();
         
         await using var wal3 = CreateWal();
-        await using var host3 = clusterFactory(3269, false, wal3);
+        await using var host3 = clusterFactory(port3, false, wal3);
         await host3.StartAsync();
 
         await listener1.Task.WaitAsync(DefaultTimeout);

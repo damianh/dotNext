@@ -56,31 +56,32 @@ public sealed class RaftHttpClusterTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task CommunicationWithLeader()
     {
-        var config1 = CreateConfiguration(3262, coldStart: true,
+        AllocatePorts(out var port1, out var port2, out var port3);
+        var config1 = CreateConfiguration(port1, coldStart: true,
             ("lowerElectionTimeout", "3000"),
             ("upperElectionTimeout", "5000"),
             ("requestTimeout", "00:01:00"));
 
-        var config2 = CreateConfiguration(3263, coldStart: false,
+        var config2 = CreateConfiguration(port2, coldStart: false,
             ("lowerElectionTimeout", "3000"),
             ("upperElectionTimeout", "5000"),
             ("requestTimeout", "00:01:00"));
 
-        var config3 = CreateConfiguration(3264, coldStart: false,
+        var config3 = CreateConfiguration(port3, coldStart: false,
             ("lowerElectionTimeout", "3000"),
             ("upperElectionTimeout", "5000"),
             ("requestTimeout", "00:01:00"));
 
         var listener = new LeaderTracker();
-        using var host1 = CreateHost<Startup>(3262, config1, listener);
+        using var host1 = CreateHost<Startup>(port1, config1, listener);
         await host1.StartAsync(TestToken);
         True(GetLocalClusterView(host1).Readiness.IsCompletedSuccessfully);
 
         // two nodes in frozen state
-        using var host2 = CreateHost<Startup>(3263, config2);
+        using var host2 = CreateHost<Startup>(port2, config2);
         await host2.StartAsync(TestToken);
 
-        using var host3 = CreateHost<Startup>(3264, config3);
+        using var host3 = CreateHost<Startup>(port3, config3);
         await host3.StartAsync(TestToken);
 
         await listener.Task.WaitAsync(TestToken);
@@ -127,12 +128,13 @@ public sealed class RaftHttpClusterTests : RaftTest
     [InlineData("/protocol/path")]
     public static async Task MessageExchange(string protocolPath)
     {
+        AllocatePorts(out var port1, out var port2);
         var config1 = new Dictionary<string, string>
             {
                 {"partitioning", "false"},
                 {"lowerElectionTimeout", "600" },
                 {"upperElectionTimeout", "900" },
-                {"publicEndPoint", "http://localhost:3262" + protocolPath},
+                {"publicEndPoint", $"http://localhost:{port1}{protocolPath}"},
                 {"coldStart", "true"},
                 {"requestTimeout", "00:01:00"}
             };
@@ -142,17 +144,17 @@ public sealed class RaftHttpClusterTests : RaftTest
                 {"partitioning", "false"},
                 {"lowerElectionTimeout", "600" },
                 {"upperElectionTimeout", "900" },
-                {"publicEndPoint", "http://localhost:3263" + protocolPath},
+                {"publicEndPoint", $"http://localhost:{port2}{protocolPath}"},
                 {"coldStart", "false"},
                 {"standby", "true"},
                 {"requestTimeout", "00:01:00"}
             };
 
         var listener = new LeaderTracker();
-        using var host1 = CreateHost<Startup>(3262, config1, listener);
+        using var host1 = CreateHost<Startup>(port1, config1, listener);
         await host1.StartAsync(TestToken);
 
-        using var host2 = CreateHost<Startup>(3263, config2);
+        using var host2 = CreateHost<Startup>(port2, config2);
         await host2.StartAsync(TestToken);
 
         await listener.Task.WaitAsync(TestToken);
@@ -161,7 +163,7 @@ public sealed class RaftHttpClusterTests : RaftTest
         True(await GetLocalClusterView(host1).AddMemberAsync(GetLocalClusterView(host2).LocalMemberAddress, TestToken));
         await GetLocalClusterView(host2).Readiness.WaitAsync(TestToken);
 
-        var client = GetLocalClusterView(host1).As<IMessageBus>().Members.First(static s => s.EndPoint is UriEndPoint { Uri: { Port: 3263 } });
+        var client = GetLocalClusterView(host1).As<IMessageBus>().Members.First(s => s.EndPoint is UriEndPoint { Uri.Port: var p } && p == port2);
         var messageBox = host2.Services.GetServices<IInputChannel>().Where(Mailbox.IsTypeOf).FirstOrDefault() as Mailbox;
         NotNull(messageBox);
 
@@ -199,21 +201,22 @@ public sealed class RaftHttpClusterTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task TypedMessageExchange()
     {
-        var config1 = CreateConfiguration(3262, coldStart: true,
+        AllocatePorts(out var port1, out var port2);
+        var config1 = CreateConfiguration(port1, coldStart: true,
             ("lowerElectionTimeout", "600"),
             ("upperElectionTimeout", "900"),
             ("requestTimeout", "00:01:00"));
 
-        var config2 = CreateConfiguration(3263, coldStart: false,
+        var config2 = CreateConfiguration(port2, coldStart: false,
             ("lowerElectionTimeout", "600"),
             ("upperElectionTimeout", "900"),
             ("requestTimeout", "00:01:00"));
 
         var listener = new LeaderTracker();
-        using var host1 = CreateHost<Startup>(3262, config1, listener);
+        using var host1 = CreateHost<Startup>(port1, config1, listener);
         await host1.StartAsync(TestToken);
 
-        using var host2 = CreateHost<Startup>(3263, config2);
+        using var host2 = CreateHost<Startup>(port2, config2);
         await host2.StartAsync(TestToken);
 
         await listener.Task.WaitAsync(TestToken);
@@ -222,7 +225,7 @@ public sealed class RaftHttpClusterTests : RaftTest
         True(await GetLocalClusterView(host1).AddMemberAsync(GetLocalClusterView(host2).LocalMemberAddress, TestToken));
         await GetLocalClusterView(host2).Readiness.WaitAsync(TestToken);
 
-        var client = GetLocalClusterView(host1).As<IMessageBus>().Members.First(static s => s.EndPoint is UriEndPoint { Uri: { Port: 3263 } });
+        var client = GetLocalClusterView(host1).As<IMessageBus>().Members.First(s => s.EndPoint is UriEndPoint { Uri.Port: var p } && p == port2);
         var messageBox = host2.Services.GetServices<IInputChannel>().Where(TestMessageHandler.IsTypeOf).FirstOrDefault() as TestMessageHandler;
         NotNull(messageBox);
 
@@ -256,32 +259,33 @@ public sealed class RaftHttpClusterTests : RaftTest
     [InlineData(false)]
     public static async Task Leadership(bool optimizedLogEntryTransfer)
     {
+        AllocatePorts(out var port1, out var port2, out var port3);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestToken);
         timeout.CancelAfter(DefaultTimeout);
         var token = timeout.Token;
         var clock = new ManualTimeProvider();
-        var config1 = CreateConfiguration(3262, coldStart: true,
+        var config1 = CreateConfiguration(port1, coldStart: true,
             ("metadata:nodeName", "node1"),
             (Startup.OptimizedLogEntryTransferKey, optimizedLogEntryTransfer.ToString()));
 
-        var config2 = CreateConfiguration(3263, coldStart: false,
+        var config2 = CreateConfiguration(port2, coldStart: false,
             ("metadata:nodeName", "node2"),
             (Startup.OptimizedLogEntryTransferKey, optimizedLogEntryTransfer.ToString()));
 
-        var config3 = CreateConfiguration(3264, coldStart: false,
+        var config3 = CreateConfiguration(port3, coldStart: false,
             ("metadata:nodeName", "node3"),
             (Startup.OptimizedLogEntryTransferKey, optimizedLogEntryTransfer.ToString()));
 
         var listener = new LeaderTracker();
-        using var host1 = CreateLeadershipHost(3262, config1, listener);
+        using var host1 = CreateLeadershipHost(port1, config1, listener);
         await host1.StartAsync(token);
         True(GetLocalClusterView(host1).Readiness.IsCompletedSuccessfully);
 
         // two nodes in frozen state
-        using var host2 = CreateLeadershipHost(3263, config2);
+        using var host2 = CreateLeadershipHost(port2, config2);
         await host2.StartAsync(token);
 
-        using var host3 = CreateLeadershipHost(3264, config3);
+        using var host3 = CreateLeadershipHost(port3, config3);
         await host3.StartAsync(token);
 
         await listener.Task.WaitAsync(token);
@@ -346,28 +350,29 @@ public sealed class RaftHttpClusterTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task FailureDetection()
     {
-        var config1 = CreateConfiguration(3262, coldStart: true);
-        var config2 = CreateConfiguration(3263, coldStart: false);
-        var config3 = CreateConfiguration(3264, coldStart: false);
+        AllocatePorts(out var port1, out var port2, out var port3);
+        var config1 = CreateConfiguration(port1, coldStart: true);
+        var config2 = CreateConfiguration(port2, coldStart: false);
+        var config3 = CreateConfiguration(port3, coldStart: false);
 
         var memberGoneTask = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Action<IPeerMesh, PeerEventArgs> peerGoneHandler = (_, args) =>
         {
-            if (args.PeerAddress is UriEndPoint { Uri: { Port: 3264 } })
+            if (args.PeerAddress is UriEndPoint { Uri.Port: var p } && p == port3)
                 memberGoneTask.TrySetResult();
         };
 
-        using var host1 = CreateHost<Startup>(3262, config1, failureDetectorFactory: CreateFailureDetector);
+        using var host1 = CreateHost<Startup>(port1, config1, failureDetectorFactory: CreateFailureDetector);
         await host1.StartAsync(TestToken);
         True(GetLocalClusterView(host1).Readiness.IsCompletedSuccessfully);
         GetLocalClusterView(host1).PeerGone += peerGoneHandler;
 
         // two nodes in frozen state
-        using var host2 = CreateHost<Startup>(3263, config2, failureDetectorFactory: CreateFailureDetector);
+        using var host2 = CreateHost<Startup>(port2, config2, failureDetectorFactory: CreateFailureDetector);
         await host2.StartAsync(TestToken);
         GetLocalClusterView(host2).PeerGone += peerGoneHandler;
 
-        using var host3 = CreateHost<Startup>(3264, config3, failureDetectorFactory: CreateFailureDetector);
+        using var host3 = CreateHost<Startup>(port3, config3, failureDetectorFactory: CreateFailureDetector);
         await host3.StartAsync(TestToken);
 
         // Ensure that host1 became a leader. Without this restriction, it's not possible to add new nodes
@@ -395,29 +400,30 @@ public sealed class RaftHttpClusterTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task StandbyMode()
     {
-        var config1 = CreateConfiguration(3262, coldStart: true,
+        AllocatePorts(out var port1, out var port2, out var port3);
+        var config1 = CreateConfiguration(port1, coldStart: true,
             ("lowerElectionTimeout", "3000"),
             ("upperElectionTimeout", "5000"),
             ("requestTimeout", "00:01:00"));
-        var config2 = CreateConfiguration(3263, coldStart: false,
+        var config2 = CreateConfiguration(port2, coldStart: false,
             ("lowerElectionTimeout", "3000"),
             ("upperElectionTimeout", "5000"),
             ("requestTimeout", "00:01:00"));
-        var config3 = CreateConfiguration(3264, coldStart: false,
+        var config3 = CreateConfiguration(port3, coldStart: false,
             ("lowerElectionTimeout", "3000"),
             ("upperElectionTimeout", "5000"),
             ("requestTimeout", "00:01:00"));
 
         var listener = new LeaderTracker();
-        using var host1 = CreateHost<Startup>(3262, config1, listener);
+        using var host1 = CreateHost<Startup>(port1, config1, listener);
         await host1.StartAsync(TestToken);
         True(GetLocalClusterView(host1).Readiness.IsCompletedSuccessfully);
 
         // two nodes in frozen state
-        using var host2 = CreateHost<Startup>(3263, config2);
+        using var host2 = CreateHost<Startup>(port2, config2);
         await host2.StartAsync(TestToken);
 
-        using var host3 = CreateHost<Startup>(3264, config3);
+        using var host3 = CreateHost<Startup>(port3, config3);
         await host3.StartAsync(TestToken);
 
         await listener.Task.WaitAsync(TestToken);
@@ -456,35 +462,36 @@ public sealed class RaftHttpClusterTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task RegressionIssue108()
     {
+        AllocatePorts(out var port1, out var port2, out var port3);
         var configRoot = GetTempPath();
         Directory.CreateDirectory(configRoot);
 
-        var config1 = CreateConfiguration(3262, coldStart: true,
+        var config1 = CreateConfiguration(port1, coldStart: true,
             ("lowerElectionTimeout", "3000"),
             ("upperElectionTimeout", "5000"),
             ("requestTimeout", "00:01:00"),
             (Startup.PersistentConfigurationPath, Path.Combine(configRoot, "node1")));
-        var config2 = CreateConfiguration(3263, coldStart: false,
+        var config2 = CreateConfiguration(port2, coldStart: false,
             ("lowerElectionTimeout", "3000"),
             ("upperElectionTimeout", "5000"),
             ("requestTimeout", "00:01:00"),
             (Startup.PersistentConfigurationPath, Path.Combine(configRoot, "node2")));
-        var config3 = CreateConfiguration(3264, coldStart: false,
+        var config3 = CreateConfiguration(port3, coldStart: false,
             ("lowerElectionTimeout", "3000"),
             ("upperElectionTimeout", "5000"),
             ("requestTimeout", "00:01:00"),
             (Startup.PersistentConfigurationPath, Path.Combine(configRoot, "node3")));
 
-        using (var host1 = CreateHost<Startup>(3262, config1))
+        using (var host1 = CreateHost<Startup>(port1, config1))
         {
             await host1.StartAsync(TestToken);
             True(GetLocalClusterView(host1).Readiness.IsCompletedSuccessfully);
 
             // two nodes in frozen state
-            using var host2 = CreateHost<Startup>(3263, config2);
+            using var host2 = CreateHost<Startup>(port2, config2);
             await host2.StartAsync(TestToken);
 
-            using var host3 = CreateHost<Startup>(3264, config3);
+            using var host3 = CreateHost<Startup>(port3, config3);
             await host3.StartAsync(TestToken);
 
             Equal(new UriEndPoint(GetLocalClusterView(host1).LocalMemberAddress),
@@ -509,14 +516,14 @@ public sealed class RaftHttpClusterTests : RaftTest
 
         // recover cluster
         config1["coldStart"] = "false";
-        using (var host1 = CreateHost<Startup>(3262, config1))
+        using (var host1 = CreateHost<Startup>(port1, config1))
         {
             await host1.StartAsync(TestToken);
 
-            using var host2 = CreateHost<Startup>(3263, config2);
+            using var host2 = CreateHost<Startup>(port2, config2);
             await host2.StartAsync(TestToken);
 
-            using var host3 = CreateHost<Startup>(3264, config3);
+            using var host3 = CreateHost<Startup>(port3, config3);
             await host3.StartAsync(TestToken);
 
             await AssertLeadershipAsync(
@@ -534,32 +541,33 @@ public sealed class RaftHttpClusterTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public async Task ClusterRecovery()
     {
+        AllocatePorts(out var port1, out var port2, out var port3);
         var configRoot = GetTempPath();
         Directory.CreateDirectory(configRoot);
 
-        var config1 = CreateConfiguration(3262, coldStart: true,
+        var config1 = CreateConfiguration(port1, coldStart: true,
             ("lowerElectionTimeout", "3000"),
             ("upperElectionTimeout", "5000"),
             ("requestTimeout", "00:01:00"),
             (Startup.PersistentConfigurationPath, Path.Combine(configRoot, "node1")));
-        var config2 = CreateConfiguration(3263, coldStart: false,
+        var config2 = CreateConfiguration(port2, coldStart: false,
             ("lowerElectionTimeout", "3000"),
             ("upperElectionTimeout", "5000"),
             ("requestTimeout", "00:01:00"),
             (Startup.PersistentConfigurationPath, Path.Combine(configRoot, "node2")));
-        var config3 = CreateConfiguration(3264, coldStart: false,
+        var config3 = CreateConfiguration(port3, coldStart: false,
             ("lowerElectionTimeout", "3000"),
             ("upperElectionTimeout", "5000"),
             ("requestTimeout", "00:01:00"),
             (Startup.PersistentConfigurationPath, Path.Combine(configRoot, "node3")));
 
         // two nodes in frozen state
-        using var host2 = CreateHost<Startup>(3263, config2);
-        using var host3 = CreateHost<Startup>(3264, config3);
+        using var host2 = CreateHost<Startup>(port2, config2);
+        using var host3 = CreateHost<Startup>(port3, config3);
 
         IClusterMember leader2, leader3;
         EndPoint oldLeader;
-        using (var host1 = CreateHost<Startup>(3262, config1))
+        using (var host1 = CreateHost<Startup>(port1, config1))
         {
             await host1.StartAsync(TestToken);
             True(GetLocalClusterView(host1).Readiness.IsCompletedSuccessfully);
@@ -601,9 +609,10 @@ public sealed class RaftHttpClusterTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task DependencyInjection()
     {
-        var config = CreateConfiguration(3262, coldStart: true);
+        var port = AllocatePort();
+        var config = CreateConfiguration(port, coldStart: true);
 
-        using var host = CreateHost<Startup>(3262, config);
+        using var host = CreateHost<Startup>(port, config);
         await host.StartAsync(TestToken);
 
         NotNull(host.Services.GetService<ICluster>());
@@ -625,27 +634,28 @@ public sealed class RaftHttpClusterTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public async Task RegressionIssue153()
     {
-        var config1 = CreateConfiguration(3262, coldStart: true);
-        var config2 = CreateConfiguration(3263, coldStart: false);
-        var config3 = CreateConfiguration(3264, coldStart: false);
+        AllocatePorts(out var port1, out var port2, out var port3);
+        var config1 = CreateConfiguration(port1, coldStart: true);
+        var config2 = CreateConfiguration(port2, coldStart: false);
+        var config3 = CreateConfiguration(port3, coldStart: false);
 
         var memberGoneTask = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Action<IPeerMesh, PeerEventArgs> peerGoneHandler = (_, args) =>
         {
-            if (args.PeerAddress is UriEndPoint { Uri.Port: 3262 })
+            if (args.PeerAddress is UriEndPoint { Uri.Port: var p } && p == port1)
                 memberGoneTask.TrySetResult();
         };
 
         // two nodes in frozen state
-        using var host2 = CreateHost<Startup>(3263, config2, failureDetectorFactory: CreateFailureDetector);
+        using var host2 = CreateHost<Startup>(port2, config2, failureDetectorFactory: CreateFailureDetector);
         GetLocalClusterView(host2).PeerGone += peerGoneHandler;
 
-        using var host3 = CreateHost<Startup>(3264, config3, failureDetectorFactory: CreateFailureDetector);
+        using var host3 = CreateHost<Startup>(port3, config3, failureDetectorFactory: CreateFailureDetector);
         GetLocalClusterView(host3).PeerGone += peerGoneHandler;
 
         IClusterMember leader2, leader3;
         EndPoint oldLeader;
-        using (var host1 = CreateHost<Startup>(3262, config1))
+        using (var host1 = CreateHost<Startup>(port1, config1))
         {
             await host1.StartAsync(TestToken);
             True(GetLocalClusterView(host1).Readiness.IsCompletedSuccessfully);
@@ -692,10 +702,11 @@ public sealed class RaftHttpClusterTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task ConsensusToken()
     {
-        using var host1 = CreateHost<Startup>(3262, CreateConfiguration(3262, coldStart: true));
+        AllocatePorts(out var port1, out var port2);
+        using var host1 = CreateHost<Startup>(port1, CreateConfiguration(port1, coldStart: true));
         await host1.StartAsync(TestToken);
 
-        using var host2 = CreateHost<Startup>(3263, CreateConfiguration(3263, coldStart: false,
+        using var host2 = CreateHost<Startup>(port2, CreateConfiguration(port2, coldStart: false,
             ("standby", "true")));
         True(GetLocalClusterView(host2).ConsensusToken.IsCancellationRequested);
         await host2.StartAsync(TestToken);
@@ -720,12 +731,13 @@ public sealed class RaftHttpClusterTests : RaftTest
     [Fact(Timeout = TestTimeouts.Default)]
     public static async Task RemovedLiveMemberCanRejoin()
     {
-        using var host1 = CreateHost<Startup>(3262,
-            CreateConfiguration(3262, true, ("requestTimeout", "00:00:05")));
-        using var host2 = CreateHost<Startup>(3263,
-            CreateConfiguration(3263, false, ("requestTimeout", "00:00:05")));
-        using var host3 = CreateHost<Startup>(3264,
-            CreateConfiguration(3264, false, ("requestTimeout", "00:00:05")));
+        AllocatePorts(out var port1, out var port2, out var port3);
+        using var host1 = CreateHost<Startup>(port1,
+            CreateConfiguration(port1, true, ("requestTimeout", "00:00:05")));
+        using var host2 = CreateHost<Startup>(port2,
+            CreateConfiguration(port2, false, ("requestTimeout", "00:00:05")));
+        using var host3 = CreateHost<Startup>(port3,
+            CreateConfiguration(port3, false, ("requestTimeout", "00:00:05")));
         await host1.StartAsync(TestToken);
         await host2.StartAsync(TestToken);
         await host3.StartAsync(TestToken);

@@ -1,5 +1,7 @@
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 
 namespace DotNext;
@@ -91,5 +93,68 @@ public abstract class Test : Assert
             Directory.CreateDirectory(root);
 
         return Path.Combine(root, Path.GetRandomFileName());
+    }
+
+    private protected static int AllocatePort()
+    {
+        Span<int> ports = stackalloc int[1];
+        AllocatePorts(ports);
+        return ports[0];
+    }
+
+    private protected static void AllocatePorts(out int port1, out int port2)
+    {
+        Span<int> ports = stackalloc int[2];
+        AllocatePorts(ports);
+        port1 = ports[0];
+        port2 = ports[1];
+    }
+
+    private protected static void AllocatePorts(out int port1, out int port2, out int port3)
+    {
+        Span<int> ports = stackalloc int[3];
+        AllocatePorts(ports);
+        port1 = ports[0];
+        port2 = ports[1];
+        port3 = ports[2];
+    }
+
+    private static void AllocatePorts(Span<int> ports)
+    {
+        var sockets = new List<Socket>(ports.Length * 2);
+        try
+        {
+            for (var i = 0; i < ports.Length;)
+            {
+                var v4 = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                v4.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                var port = ((IPEndPoint)v4.LocalEndPoint!).Port;
+
+                if (Socket.OSSupportsIPv6)
+                {
+                    var v6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp);
+                    try
+                    {
+                        v6.Bind(new IPEndPoint(IPAddress.IPv6Loopback, port));
+                    }
+                    catch (SocketException)
+                    {
+                        v6.Dispose();
+                        sockets.Add(v4);
+                        continue;
+                    }
+
+                    sockets.Add(v6);
+                }
+
+                sockets.Add(v4);
+                ports[i++] = port;
+            }
+        }
+        finally
+        {
+            foreach (var socket in sockets)
+                socket.Dispose();
+        }
     }
 }

@@ -22,8 +22,7 @@ using LogEntryMetadata = NetworkTransport.LogEntryMetadata;
 [Collection(TestCollections.AllocationBudget)]
 public sealed class ProtocolInputBudgetTcpTests : RaftTest
 {
-    private const int LocalPort = 3362;
-    private const int PeerPort = 3363;
+    private static readonly AsyncLocal<(int LocalPort, int PeerPort)> Ports = new();
     private const long SenderTerm = 5L;
     private const int DeclaredPayloadLength = 1024;
     private const int DeliveredPayloadLength = 16;
@@ -527,7 +526,7 @@ public sealed class ProtocolInputBudgetTcpTests : RaftTest
     private static async Task<Socket> ConnectAsync()
     {
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        await socket.ConnectAsync(new IPEndPoint(IPAddress.Loopback, LocalPort), TestToken);
+        await socket.ConnectAsync(new IPEndPoint(IPAddress.Loopback, Ports.Value.LocalPort), TestToken);
         return socket;
     }
 
@@ -549,7 +548,9 @@ public sealed class ProtocolInputBudgetTcpTests : RaftTest
 
     private static RaftCluster.TcpConfiguration CreateConfiguration(ILoggerFactory loggerFactory = null)
     {
-        var result = new RaftCluster.TcpConfiguration(new IPEndPoint(IPAddress.Loopback, LocalPort))
+        AllocatePorts(out var localPort, out var peerPort);
+        Ports.Value = (localPort, peerPort);
+        var result = new RaftCluster.TcpConfiguration(new IPEndPoint(IPAddress.Loopback, localPort))
         {
             ColdStart = false,
 
@@ -563,8 +564,8 @@ public sealed class ProtocolInputBudgetTcpTests : RaftTest
         var configuration = result.ConfigurationStorage as InMemoryClusterConfigurationStorage<EndPoint>;
         NotNull(configuration);
         var builder = configuration.CreateInitialConfigurationBuilder();
-        builder.Add(new IPEndPoint(IPAddress.Loopback, LocalPort));
-        builder.Add(new IPEndPoint(IPAddress.Loopback, PeerPort));
+        builder.Add(new IPEndPoint(IPAddress.Loopback, localPort));
+        builder.Add(new IPEndPoint(IPAddress.Loopback, peerPort));
         builder.Build();
 
         return result;

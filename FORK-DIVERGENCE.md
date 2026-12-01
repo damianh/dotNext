@@ -38,10 +38,12 @@ upstream sync is merged.
   [Zero-length WAL pages after a crash (#148)](RAFT-REVIEW.md#zero-length-wal-pages-after-a-crash-148).
 
 ### Replication
-* **An accepted empty heartbeat counts toward commitment when its preceding entry has the leader's term** (#125).
-  Upstream counts such a member only as reachable, so a round with nothing new to send waits for the slowest member
-  before the commit index can advance. Side effect: an unresponsive member is detected at the start of the next round
-  rather than by the empty round itself, as for rounds that carry entries.
+* **An accepted empty heartbeat counts toward commitment on the leader even if the follower returns `Replicated`** (#125).
+  Upstream 6.12.0 (dotnet/dotNext#309) updated followers to answer an empty `AppendEntries` with
+  `ReplicatedWithLeaderTerm` when its preceding entry has the sender's term, and the fork adopts that follower behaviour
+  too. The fork's leader also retains its #125 check so an older follower returning `Replicated` on such a round still
+  counts toward commitment instead of waiting for the slowest member. Side effect: an unresponsive member is detected at
+  the start of the next round rather than by the empty round itself, as for rounds that carry entries.
 
 ### Checkpoint on-disk format
 | Version | Origin | Layout | Fork support |
@@ -252,8 +254,10 @@ unchanged. The leader is not stepped down for this; it steps down only on quorum
 |---|---|---|
 | `WriteAheadLog` diagnostics: meter `DotNext.IO.WriteAheadLog` histograms `persist-phase-duration`, `lock-wait-duration`, `lock-hold-duration`, and EventSource `DotNext-IO-WriteAheadLog` (keyword `0x1`) | absent | **added**, opt-in: nothing is measured unless a listener subscribes; no behaviour change. See [Durable-write latency investigation](RAFT-REVIEW.md#durable-write-latency-investigation-123) (#123) |
 | `QueuedSynchronizer<TContext>.CanOvertake(TContext, TContext)` (protected virtual) | absent | **added**: lets a derived synchronizer grant a caller ahead of suspended callers it cannot delay; the default keeps the strict queue order (#126) |
-| `WriteAheadLog.Options.FlushOnCommit` | present (6.8.0+) | **removed** |
+| `WriteAheadLog.Options.FlushOnCommit` | present (6.8.0+; `[Obsolete]` in 6.11.0+) | **removed** |
+| `WriteAheadLog.Options.FlushInterval` | `[Obsolete]` in 6.11.0+ (returns `TimeSpan.Zero`) | **kept**: controls background checkpointing of the commit index (#38/#40) |
 | `DotNext.IO.Log.ILogCompactionSupport` | removed in 6.8.0 (breaking change in a minor release) | removed too (follows upstream) |
+| `IAuditTrail<TEntry>.AppendAndCommitAsync` | removed in 6.11.0 (breaking change in a minor release) | **kept**: `WriteAheadLog` uses it to preserve matching uncommitted entries on out-of-order `AppendEntries` (Raft §5.3) and to overlap commit with append |
 | `RaftCluster<TMember>.UseLogConfiguration` (protected) | absent | **added**: enables the log-derived active configuration (#49) |
 | `IClusterConfigurationStorage<TAddress>.ReadConfigurationAsync` | absent | **added** (required interface member: implementations must decode configuration log entries; a breaking change for custom storages) |
 | `RaftCluster<TMember>.ReplicateAsync` | accepts any entry | **throws `ArgumentException`** for an entry with `IsConfiguration == true` (#48) |
@@ -298,6 +302,53 @@ that passed CI. Numeric version components and numeric prerelease identifiers mu
 Build metadata (`+build.1`) is not supported because NuGet drops it from package filenames and package identity.
 
 ## Upstream sync log
+
+### Selective Raft & foundation cherry-picks from 6.9.0 → 6.15.0 (upstream `a015eff6f`)
+Targeted series of Raft, WAL, transport, and Raft-affecting foundation fixes pulled from upstream 6.9.0..6.15.0 onto
+`fork` (not a full merge of non-Raft features or version bumps).
+
+**Adopted as-is**
+* Core (`DotNext`): `SeqLock` and `Atomic<T>` `out`-parameter aliasing fix (`d9f57485f`); synchronous `ValueTask` wait
+  stray thread-interruption fix (`7dca2f18b`) and `BlockingOperations` cancellation race fix (`f5387f31e`);
+  `Task.YieldToThreadPool()` and `SpawningAsyncTaskMethodBuilder` skipping ambient `SynchronizationContext` in Release
+  builds (`5fedd7d2c`, `dd527ae1f`).
+* Threading (`DotNext.Threading`): `AsyncAutoResetEvent` lost-wakeup fix and `AsyncTrigger.SpinWaitAsync` non-empty
+  queue fix (dotnet/dotNext#304); `CancellationTokenMultiplexer` timeout-registration removal and origin stabilization
+  (`d0e97e357`); `ManualResetCompletionSource` asynchronous `OnCompleted` scheduling on completed sources, double
+  subscription guard, and suppressed `ExecutionContext` flow handling (`cab2e5d0a`, `458904ce9`, `44ee94928`).
+* IO (`DotNext.IO`): `RandomAccess.ReadExactly`/`ReadExactlyAsync` (`859419411`); `FileWriter`/`IAsyncBinaryWriter`
+  fixes (`35a02581a`); `FileBufferingWriter` fixes (`6387364cf`); `StreamSegment` fixes (`b65af5e7f`); 64 KiB upfront
+  allocation cap for untrusted length-prefixed reads (`5072146a9`), rented-buffer cleanup on reader failure, and
+  `PipeReader` canceled-read preservation (`0f45f3165`).
+* Cluster (`DotNext.Net.Cluster`): `TcpServer` TLS handshake timeout double-return fix (dotnet/dotNext#307) and removal
+  of `async void` in `TcpServer` and `GenericServer` (`85df2aa84`); moving `CancelPendingRequestsAsync` from
+  `RaftCluster.StopAsync` into `LeaderState.DisposeAsyncCore` after `Cancel()` (dotnet/dotNext#305).
+
+**Adapted for the fork**
+* `BufferWriterSlim`, `PoolingBufferWriter`, `PoolingArrayBufferWriter`, and `InlineBufferWriter` empty-writer detach
+  leak fixes (`ccda76bb8`, `f69a5ff8f`) applied directly without upstream's `MemoryOwner.Ownership` layout refactor.
+* `QueuedSynchronizer<TContext>.IsFair` (`ccaf19960`) reconciled with the fork's `CanOvertake` (#126) so `IsFair = true`
+  (default) preserves WAL lock overtaking while `IsFair = false` supports `SingleProducerMultipleConsumersCoordinator`.
+* `WriteAheadLog.Page.cs` (`AnonymousPageBase.Populate`) uses `RandomAccess.ReadExactly` (`4fce6af5c`) without
+  upstream's zero-length silent clear, preserving #148's fail-closed empty-page validation.
+* `SimpleStateMachine.DisposeAsync` rolls back and disposes completed unpublished snapshots (dotnet/dotNext#313) while
+  keeping the fork's #75/#81 failure-reporting rules.
+* `ProtocolStream.TryReadFrameData` removed (`29e1ee866`, dotnet/dotNext#308) while retaining the fork's
+  `Server.LogEntryProducer.CopyFromAsync` `EnsurePayloadLength` check; follower empty `AppendEntries` answers
+  `ReplicatedWithLeaderTerm` when `prevLogTerm == senderTerm` (dotnet/dotNext#309) alongside leader #125, keeping
+  `AuditTrail.AppendAndCommitAsync`.
+* `IRaftCluster.LeadershipTicket`, `ConfirmLeadershipAsync`, and the `ForceReplicationAsync` `ObjectDisposedException`
+  race fix (`0262410bd`) adopted with `LeadershipTicket` gated on committed `WriteBarrier` (matching `LeadershipToken`),
+  while preserving #21's `TryGetLeaseToken` contract and `ActivityTracker` hooks.
+* All new asynchronous unit tests were given `TestTimeouts` attributes.
+
+**Superseded by the fork's design**
+* Removal of `IAuditTrail<TEntry>.AppendAndCommitAsync`: rejected because the fork's `WriteAheadLog` uses it to pass
+  `preserveMatching: true` (Raft §5.3 conflict resolution) and to run parallel commit + append.
+* WAL flusher rework and `[Obsolete]` on `FlushInterval`/`FlushOnCommit`: superseded by #45, #125, #38, and #40.
+* Zeroing truncated `< 37`-byte `state` files and `0`-byte WAL pages (`4fce6af5c`): rejected in favour of #83 and #148.
+* `PersistentClusterConfigurationStorage` partial fix (dotnet/dotNext#315): already covered by #106 (`DurableFile.Publish`).
+* Routing `TryGetLeaseToken` through `ConfirmedLeaderState` (`692ad2d09`): rejected in favour of #21.
 
 ### 6.8.1 → 6.9.0 (upstream `f3d1be1b5`, 41 commits)
 Merge base `34ebb0cdb` (Patch 6.8.1). Upstream changed nothing in the WAL, the checkpoint format, `QueuedSynchronizer`

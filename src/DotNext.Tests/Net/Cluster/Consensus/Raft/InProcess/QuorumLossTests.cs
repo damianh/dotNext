@@ -98,7 +98,7 @@ public sealed class QuorumLossTests : RaftTest
             {
                 await cluster.Network.DeliverAsync(messages[i]);
                 var response = await IsType<Task<Result<ReplicationStatus>>>(messages[i].Completion);
-                Equal(HeartbeatResult.Replicated, response.Value.Result);
+                Equal(HeartbeatResult.ReplicatedWithLeaderTerm, response.Value.Result);
             }
             else
             {

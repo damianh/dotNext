@@ -895,7 +895,7 @@ public abstract partial class RaftCluster<TMember> : Disposable, IUnresponsiveCl
                     var lastIndex = prevLogIndex + entries.RemainingCount;
                     commitIndex = long.Min(commitIndex, lastIndex);
 
-                    var notEmpty = UseTermDetector(ref entries, senderTerm);
+                    var isEmpty = !UseTermDetector(ref entries, senderTerm);
                     bool configurationDetected;
 
                     // prevent Follower state transition during processing of received log entries
@@ -923,7 +923,10 @@ public abstract partial class RaftCluster<TMember> : Disposable, IUnresponsiveCl
                         {
                             Value = result.Value with
                             {
-                                Result = IsReplicatedWithExpectedTerm(entries, out configurationDetected) ? HeartbeatResult.ReplicatedWithLeaderTerm : HeartbeatResult.Replicated,
+                                // an empty request whose preceding entry is of the sender's term proves the log holds the leader's entries of its term too
+                                Result = IsReplicatedWithExpectedTerm(entries, out configurationDetected) || (isEmpty && prevLogTerm == senderTerm)
+                                    ? HeartbeatResult.ReplicatedWithLeaderTerm
+                                    : HeartbeatResult.Replicated,
                                 LastIndex = lastIndex,
                             }
                         };
@@ -940,7 +943,7 @@ public abstract partial class RaftCluster<TMember> : Disposable, IUnresponsiveCl
                     }
 
                     // This node is in sync with the leader and no entries arrived
-                    if (!notEmpty && senderMember is not null)
+                    if (isEmpty && senderMember is not null)
                         replicationHandlers.Invoke(this, senderMember);
                 }
             }

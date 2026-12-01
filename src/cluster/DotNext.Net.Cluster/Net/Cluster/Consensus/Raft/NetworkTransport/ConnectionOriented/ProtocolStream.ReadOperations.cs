@@ -122,7 +122,7 @@ internal partial class ProtocolStream
 
     private int ReadFrame(Span<byte> output)
     {
-        var count = Math.Min(frameSize, bufferEnd - bufferStart);
+        var count = int.Min(frameSize, bufferEnd - bufferStart);
         if (count > 0)
         {
             count = buffer.Span.Slice(bufferStart, count) >>> output;
@@ -136,39 +136,9 @@ internal partial class ProtocolStream
 
     private void SkipFrame()
     {
-        var count = Math.Min(frameSize, bufferEnd - bufferStart);
+        var count = int.Min(frameSize, bufferEnd - bufferStart);
         bufferStart += count;
         frameSize -= count;
-    }
-
-    public bool TryReadFrameData(int length, out ReadOnlyMemory<byte> frame)
-    {
-        if (readState is ReadState.FrameNotStarted)
-        {
-            BeginReadFrameHeader();
-            
-            // how many bytes we should read from the stream to parse the frame headers
-            if (FrameHeadersSize - bufferEnd <= 0)
-            {
-                // the header is in the buffer
-                EndReadFrameHeader();
-                var writtenBuffer = WrittenBuffer;
-
-                // The frame must be the final one and must contain exactly the declared payload,
-                // otherwise the checked path validates the length of the payload
-                if (readState is ReadState.EndOfStreamReached && frameSize == length && writtenBuffer.Length >= length)
-                {
-                    AdvanceReadCursor(length);
-                    frame = writtenBuffer.Slice(0, length);
-                    frameSize -= length;
-                    frameDataLength += length;
-                    return true;
-                }
-            }
-        }
-
-        frame = default;
-        return false;
     }
 
     public sealed override int Read(Span<byte> output)

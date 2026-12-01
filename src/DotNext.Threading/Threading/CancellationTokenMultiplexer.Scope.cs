@@ -23,33 +23,22 @@ partial struct CancellationTokenMultiplexer
         private readonly MultiplexerOrToken multiplexerOrToken;
         private readonly PooledCancellationTokenSource? source;
 
-        internal Scope(CancellationTokenMultiplexer multiplexer, ReadOnlySpan<CancellationToken> tokens, bool timeoutSupport = false)
+        internal Scope(CancellationTokenMultiplexer multiplexer, ReadOnlySpan<CancellationToken> tokens)
         {
             multiplexerOrToken = new(multiplexer.sources);
             source = multiplexer.Rent(tokens);
-
-            if (timeoutSupport)
-                source.RegisterTimeoutHandler();
-        }
-
-        internal Scope(CancellationTokenMultiplexer multiplexer, TimeSpan timeout, ReadOnlySpan<CancellationToken> tokens)
-        {
-            multiplexerOrToken = new(multiplexer.sources);
-            source = multiplexer.Rent(tokens);
-            source.RegisterTimeoutHandler();
-            source.CancelAfter(timeout);
         }
 
         internal Scope(CancellationToken token)
             => multiplexerOrToken = InlineToken(token);
 
         private static MultiplexerOrToken InlineToken(CancellationToken token)
-            => LinkedCancellationTokenSource.CanInlineToken
+            => CancellationToken.CanBeInlined
                 ? Unsafe.BitCast<CancellationToken, MultiplexerOrToken>(token)
                 : new(token);
 
         private static CancellationToken GetToken(MultiplexerOrToken value)
-            => LinkedCancellationTokenSource.CanInlineToken
+            => CancellationToken.CanBeInlined
                 ? Unsafe.BitCast<MultiplexerOrToken, CancellationToken>(value)
                 : Unsafe.Unbox<CancellationToken>(value.Item1);
 
@@ -64,7 +53,10 @@ partial struct CancellationTokenMultiplexer
         /// </summary>
         public bool IsTimedOut => source?.IsRootCause ?? GetToken(multiplexerOrToken) == TimedOutToken;
 
-        internal void SetTimeout(TimeSpan value) => source?.CancelAfter(value);
+        internal TimeSpan Timeout
+        {
+            set => source?.CancelAfter(value);
+        }
 
         /// <inheritdoc/>
         public void Dispose()
@@ -73,7 +65,7 @@ partial struct CancellationTokenMultiplexer
             {
                 Debug.Assert(multiplexerOrToken.Item1 is IObjectPool<PooledCancellationTokenSource>);
 
-                source.DetachLinkedTokens<DisposeRegistration>();
+                source.Detach();
 
                 // now we sure that no one can cancel the source concurrently
                 Return(Unsafe.As<IObjectPool<PooledCancellationTokenSource>>(multiplexerOrToken.Item1), source);
@@ -88,11 +80,7 @@ partial struct CancellationTokenMultiplexer
 
         private static async ValueTask ReturnAsync(IObjectPool<PooledCancellationTokenSource> multiplexer, PooledCancellationTokenSource source)
         {
-            for (var i = 0; i < source.Count; i++)
-            {
-                await source[i].DisposeAsync().ConfigureAwait(false);
-            }
-
+            await source.DetachAsync().ConfigureAwait(false);
             Return(multiplexer, source);
         }
 
@@ -119,7 +107,7 @@ partial struct CancellationTokenMultiplexer
         private readonly Scope scope;
 
         internal ScopeWithTimeout(CancellationTokenMultiplexer multiplexer, ReadOnlySpan<CancellationToken> tokens)
-            => scope = new(multiplexer, tokens, timeoutSupport: true);
+            => scope = new(multiplexer, tokens);
 
         /// <summary>
         /// Sets the optional timeout.
@@ -132,7 +120,7 @@ partial struct CancellationTokenMultiplexer
             {
                 Validate(value);
 
-                scope.SetTimeout(value);
+                scope.Timeout = value;
             }
         }
 

@@ -72,13 +72,12 @@ public abstract class QueuedSynchronizer<TContext> : QueuedSynchronizer
 
     // Set by the default implementation of CanOvertake, which keeps the strict order of the queue.
     private bool overtakingDisabled;
+    private readonly bool fair;
 
     /// <summary>
     /// Initializes a new synchronization primitive.
     /// </summary>
-    protected QueuedSynchronizer()
-    {
-    }
+    protected QueuedSynchronizer() => fair = true;
 
     /// <summary>
     /// Tests whether the lock acquisition can be done successfully before calling <see cref="AcquireCore(TContext)"/>.
@@ -117,12 +116,27 @@ public abstract class QueuedSynchronizer<TContext> : QueuedSynchronizer
     {
     }
 
+    /// <summary>
+    /// Gets or initializes a value indicating whether the suspended callers are resumed in FIFO order.
+    /// </summary>
+    /// <remarks>
+    /// If <see langword="true"/>, the release stops at the first suspended caller that cannot acquire
+    /// the synchronization primitive (unless overtaking is permitted by <see cref="CanOvertake(TContext, TContext)"/>).
+    /// Otherwise, all suspended callers in the queue are examined on every release, which costs O(n) per release.
+    /// </remarks>
+    /// <value>The default value is <see langword="true"/>.</value>
+    protected bool IsFair
+    {
+        get => fair;
+        init => fair = value;
+    }
+
     private protected sealed override void DrainWaitQueue(ref WaitQueueScope queue)
     {
         var suspended = new SuspendedContexts();
         for (; !queue.IsEndOfQueue<WaitNode, TContext>(out var context); queue.Advance())
         {
-            if (suspended.IsEmpty || CanOvertake(context, in suspended))
+            if (!fair || suspended.IsEmpty || CanOvertake(context, in suspended))
             {
                 switch (CanAcquire(context))
                 {
@@ -138,6 +152,9 @@ public abstract class QueuedSynchronizer<TContext> : QueuedSynchronizer
                         continue;
                 }
             }
+
+            if (!fair)
+                continue;
 
             // The caller stays suspended. The callers behind it can be resumed only if they cannot delay it.
             if (overtakingDisabled || !suspended.TryAdd(context))
@@ -364,7 +381,7 @@ public abstract class QueuedSynchronizer<TContext> : QueuedSynchronizer
 
     private bool TryAcquireCore(TContext context, bool bypassQueue = false)
     {
-        var acquired = (bypassQueue || IsEmptyQueue || CanOvertakeSuspendedCallers(context)) && CanAcquire(context);
+        var acquired = (bypassQueue || !fair || IsEmptyQueue || CanOvertakeSuspendedCallers(context)) && CanAcquire(context);
         if (acquired)
         {
             AcquireCore(context);

@@ -157,6 +157,47 @@ public class CancellationTokenMultiplexerTests : Test
         await scope.DisposeAsync();
     }
 
+    [Fact(Timeout = TestTimeouts.Default)]
+    public static async Task LinkedTokenCanceledAfterTimeout()
+    {
+        using var cts = new CancellationTokenSource();
+        var multiplexer = new CancellationTokenMultiplexer();
+
+        var scope = multiplexer.CombineAndSetTimeoutLater(cts.Token);
+        var source = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var registration = scope.Token.Register(() =>
+        {
+            // the scope is already canceled by the timeout, so the linked token is not the origin
+            cts.Cancel();
+            source.SetResult();
+        });
+
+        scope.Timeout = TimeSpan.Zero;
+        await source.Task.WaitAsync(DefaultTimeout, TestToken);
+
+        True(scope.IsTimedOut);
+        Equal(scope.Token, scope.CancellationOrigin);
+
+        await scope.DisposeAsync();
+    }
+
+    [Fact(Timeout = TestTimeouts.Default)]
+    public static async Task CheckOriginBeforeCancellation()
+    {
+        using var cts = new CancellationTokenSource();
+        var multiplexer = new CancellationTokenMultiplexer();
+
+        await using var scope = multiplexer.CombineAndSetTimeoutLater(cts.Token);
+        Equal(scope.Token, scope.CancellationOrigin);
+        False(scope.IsTimedOut);
+
+        // reading the origin before cancellation must not prevent the linked token from canceling the scope
+        cts.Cancel();
+        True(scope.Token.IsCancellationRequested);
+        Equal(cts.Token, scope.CancellationOrigin);
+        False(scope.IsTimedOut);
+    }
+
     [Theory]
     [InlineData(8)]
     [InlineData(16)]
@@ -211,5 +252,36 @@ public class CancellationTokenMultiplexerTests : Test
         await cts2.CancelAsync();
         await cts1.CancelAsync();
         Equal(cts3.Token, await task);
+    }
+
+    [Fact(Timeout = TestTimeouts.Default)]
+    public static async Task FlowExecutionContextWithSynchronizationContext()
+    {
+        var multiplexer = new CancellationTokenMultiplexer();
+        using var cts = new CancellationTokenSource();
+        var local = new AsyncLocal<int> { Value = 1 };
+        var task = multiplexer.WaitAnyAsync(cts.Token);
+        var result = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // subscribe with the captured synchronization context and execution context
+        var consumer = new Thread(() =>
+        {
+            local.Value = 42;
+            SynchronizationContext.SetSynchronizationContext(new PostingSynchronizationContext());
+            task.ConfigureAwait(true).GetAwaiter().OnCompleted(() => result.SetResult(local.Value));
+        });
+        consumer.Start();
+        consumer.Join();
+
+        // the continuation must observe the execution context of the consumer, not the canceller
+        await cts.CancelAsync();
+        Equal(42, await result.Task.WaitAsync(DefaultTimeout, TestToken));
+        Equal(cts.Token, await task);
+    }
+
+    private sealed class PostingSynchronizationContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object state)
+            => ThreadPool.QueueUserWorkItem(static args => args.d(args.state), (d, state), preferLocal: false);
     }
 }

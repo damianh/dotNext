@@ -56,7 +56,7 @@ public readonly partial struct CancellationTokenMultiplexer()
         0L => new(TimedOutToken),
         Timeout.InfiniteTicks => Combine(tokens),
         < 0L or > Timeout.MaxTimeoutParameterTicks => throw new ArgumentOutOfRangeException(nameof(timeout)),
-        _ => new(this, timeout, tokens)
+        _ => new(this, tokens) { Timeout = timeout },
     };
 
     /// <summary>
@@ -87,7 +87,7 @@ public readonly partial struct CancellationTokenMultiplexer()
             task = source.CreateTask(sources);
             
             // Synchronization: CreateTask should happen before AddRange
-            source.AddRange(tokens);
+            source.Attach(tokens);
         }
 
         return task;
@@ -98,7 +98,7 @@ public readonly partial struct CancellationTokenMultiplexer()
         var source = sources.TryGet() ?? new();
         Debug.Assert(source.Count is 0);
 
-        source.AddRange(tokens);
+        source.Attach(tokens);
         Debug.Assert(source.Count == tokens.Length);
         
         return source;

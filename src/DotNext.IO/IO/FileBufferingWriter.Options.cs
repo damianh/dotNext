@@ -44,7 +44,12 @@ public partial class FileBufferingWriter
         }
 
         internal SafeFileHandle CreateBackingFileHandle(int preallocationSize, out string fileName)
-            => File.OpenHandle(fileName = temporary ? Path.Combine(path, Path.GetRandomFileName()) : path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, options, preallocationSize);
+        {
+            var candidatePath = temporary ? Path.Combine(path, Path.GetRandomFileName()) : path;
+            var handle = File.OpenHandle(candidatePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, options, preallocationSize);
+            fileName = candidatePath;
+            return handle;
+        }
     }
 
     /// <summary>

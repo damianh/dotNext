@@ -728,4 +728,40 @@ public sealed class FileBufferingWriterTests : Test
         await stream.WriteAsync(new byte[1], TestToken);
         await stream.WriteAsync(new byte[threshold], TestToken);
     }
+
+    [Fact]
+    public static void FailedPermanentBackingFileCreationPreservesExistingFile()
+    {
+        var existingFile = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        var originalContent = RandomBytes(32);
+        File.WriteAllBytes(existingFile, originalContent);
+        try
+        {
+            using (var writer = new FileBufferingWriter(new()
+            {
+                MemoryThreshold = 16,
+                FileName = existingFile,
+                AsyncIO = false,
+            }))
+            {
+                var buffered = RandomBytes(8);
+                writer.Write(buffered);
+                ThrowsAny<IOException>(() => writer.Write(RandomBytes(16)));
+
+                True(writer.TryGetWrittenContent(out var inMemory, out var backingFileName));
+                Equal(buffered, inMemory.ToArray());
+                Null(backingFileName);
+
+                writer.Clear(reuseBuffer: false);
+                True(File.Exists(existingFile));
+            }
+
+            True(File.Exists(existingFile));
+            Equal(originalContent, File.ReadAllBytes(existingFile));
+        }
+        finally
+        {
+            File.Delete(existingFile);
+        }
+    }
 }

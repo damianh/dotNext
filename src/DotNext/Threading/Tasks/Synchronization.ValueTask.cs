@@ -399,44 +399,52 @@ public static partial class Synchronization
     private readonly ref struct CompletionWaiter<TAwaiter>
         where TAwaiter : struct, ICriticalNotifyCompletion
     {
-        private readonly object syncRoot;
+        private readonly SignalBox box;
 
         public CompletionWaiter(scoped ref TAwaiter awaiter)
         {
             var callback = SignalingCallback;
+            Debug.Assert(callback.Target is SignalBox);
+            box = Unsafe.As<SignalBox>(callback.Target);
             awaiter.UnsafeOnCompleted(callback);
-
-            // Target is the lock object only if the callback is bound to the static method
-            Debug.Assert(callback is { Target: not null, Method.IsStatic: true });
-            syncRoot = callback.Target;
         }
 
         public void Wait<TProvider>(scoped ref TAwaiter awaiter)
             where TProvider : struct, IAwaiterStateProvider<TAwaiter>, allows ref struct
         {
-            lock (syncRoot)
+            for (var version = box.Version; !TProvider.IsCompleted(ref awaiter); version = box.Version)
             {
-                while (!TProvider.IsCompleted(ref awaiter))
-                    Monitor.Wait(syncRoot);
+                box.Wait(version);
+            }
+        }
+    }
+
+    private sealed class SignalBox
+    {
+        private ulong version;
+
+        public ulong Version => Volatile.Read(in version);
+
+        public void Signal()
+        {
+            lock (this)
+            {
+                version++;
+                Monitor.Pulse(this);
+            }
+        }
+
+        public void Wait(ulong observedVersion)
+        {
+            lock (this)
+            {
+                if (version == observedVersion)
+                    Monitor.Wait(this);
             }
         }
     }
 
     [DebuggerBrowsable(DebuggerBrowsableState.Never)]
     [field: ThreadStatic]
-    private static Action SignalingCallback
-    {
-        get
-        {
-            return field ??= new Action<object>(Signal).Bind(new());
-
-            static void Signal(object syncRoot)
-            {
-                lock (syncRoot)
-                {
-                    Monitor.Pulse(syncRoot);
-                }
-            }
-        }
-    }
+    private static Action SignalingCallback => field ??= new SignalBox().Signal;
 }

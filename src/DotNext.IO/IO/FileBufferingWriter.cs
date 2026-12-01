@@ -157,7 +157,7 @@ public sealed partial class FileBufferingWriter : ModernStream, IGrowableBuffer<
         }
         else
         {
-            var fileToDelete = fileProvider.IsTemporary ? null : fileName;
+            var fileToDelete = fileBackend is not null && !fileProvider.IsTemporary ? fileName : null;
             ClearCore(reuseBuffer);
 
             // the file is created by this writer, so it must be removed to allow switching to the file again
